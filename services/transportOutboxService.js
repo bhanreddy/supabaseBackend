@@ -2,6 +2,19 @@ import { createHash } from 'node:crypto';
 import sql from '../db.js';
 import logger from '../utils/logger.js';
 
+/** SQL fragment for a tenant-scoped student row in both queue and delivery queries. */
+function stopRecipientPeople(db, includeStudent, date) {
+  return db`
+    SELECT student.person_id WHERE ${includeStudent}
+    UNION
+    SELECT p.person_id
+    FROM student_parents sp
+    JOIN parents p ON p.id=sp.parent_id AND p.school_id=sp.school_id AND p.deleted_at IS NULL
+    WHERE sp.student_id=student.id AND sp.school_id=student.school_id AND sp.deleted_at IS NULL
+      AND (sp.valid_from IS NULL OR sp.valid_from<=${date})
+      AND (sp.valid_to IS NULL OR sp.valid_to>=${date})`;
+}
+
 /** Must be called using the transaction that owns the corresponding transition. */
 export async function enqueueTransportUsers({
   schoolId,
@@ -28,42 +41,33 @@ export async function enqueueStopNotification(trip, stopId, type, vars = {}, db 
   studentIds = null,
   keySuffix = ''
 } = {}) {
-  const parents = await db`SELECT DISTINCT u.id, st.student_id, person.display_name AS student_name, ss.snapshot_name AS stop_name, ba.status AS attendance_status FROM transport_trip_roster st
+  const approaching = type === 'TRANSPORT_BUS_APPROACHING';
+  const personalized = ['TRANSPORT_BUS_DEPARTED', 'STUDENT_BUS_PRESENT', 'STUDENT_BUS_ABSENT'].includes(type);
+  const expiresSeconds = approaching || type === 'TRANSPORT_BUS_RUNNING_LATE' ? 600 : 86400;
+  const key = `${trip.id}:${stopId || 'route'}:${type}:${keySuffix}`;
+  await db`INSERT INTO transport_outbox(school_id,event_key,trip_id,stop_id,event_type,payload,expires_at)
+    SELECT st.school_id,concat(${key}::text,':',CASE WHEN ${personalized} THEN st.student_id::text ELSE '' END,':',u.id),
+      st.trip_id,${stopId},${type},
+      jsonb_build_object('user_id',u.id,'vars',${db.json(vars)}::jsonb || jsonb_build_object(
+        'stopName',COALESCE(NULLIF(ss.snapshot_name,''),${vars.stopName ?? null}::text),
+        'studentName',COALESCE(NULLIF(person.display_name,''),'Your child')
+      ) || CASE WHEN ${type === 'TRANSPORT_BUS_DEPARTED'} THEN jsonb_build_object(
+        'boardingStatus',CASE ba.status WHEN 'present' THEN 'was marked present by the driver'
+          WHEN 'absent' THEN 'was marked absent by the driver' ELSE 'has no confirmed boarding record' END,
+        'boardingStatus_te',CASE ba.status WHEN 'present' THEN 'హాజరుగా నమోదు చేయబడ్డారు'
+          WHEN 'absent' THEN 'గైర్హాజరుగా నమోదు చేయబడ్డారు' ELSE 'బస్సు హాజరు నిర్ధారణ కాలేదు' END
+      ) ELSE '{}'::jsonb END), now()+${expiresSeconds}*interval '1 second'
+    FROM transport_trip_roster st
     JOIN trip_stop_status ss ON ss.school_id=st.school_id AND ss.trip_id=st.trip_id AND ss.stop_id=st.stop_id
     JOIN students student ON student.school_id=st.school_id AND student.id=st.student_id AND student.deleted_at IS NULL
     JOIN persons person ON person.id=student.person_id
     LEFT JOIN bus_stop_attendance ba ON ba.school_id=st.school_id AND ba.trip_id=st.trip_id AND ba.stop_id=st.stop_id AND ba.student_id=st.student_id
-    JOIN student_parents sp ON sp.student_id=st.student_id AND sp.school_id=st.school_id AND sp.deleted_at IS NULL
-    JOIN parents p ON p.id=sp.parent_id AND p.school_id=st.school_id AND p.deleted_at IS NULL
-    JOIN users u ON u.person_id=p.person_id AND u.school_id=st.school_id AND u.deleted_at IS NULL
+    JOIN LATERAL (${stopRecipientPeople(db, approaching, db`${trip.trip_date}::date`)}) recipient ON true
+    JOIN users u ON u.person_id=recipient.person_id AND u.school_id=st.school_id AND u.deleted_at IS NULL AND u.account_status='active'
     WHERE st.school_id=${trip.school_id} AND st.trip_id=${trip.id}
-      AND (sp.valid_from IS NULL OR sp.valid_from<=${trip.trip_date}::date) AND (sp.valid_to IS NULL OR sp.valid_to>=${trip.trip_date}::date)
       ${stopId ? db`AND st.stop_id=${stopId}` : db``}
-      ${studentIds ? db`AND st.student_id=ANY(${db.array(studentIds)}::uuid[])` : db``}`;
-  for (const parent of parents) {
-    const personalized = ['TRANSPORT_BUS_DEPARTED', 'STUDENT_BUS_PRESENT', 'STUDENT_BUS_ABSENT'].includes(type);
-    const attendance = parent.attendance_status;
-    const boarding = attendance === 'present' ? 'was marked present by the driver' : attendance === 'absent' ? 'was marked absent by the driver' : 'has no confirmed boarding record';
-    const boardingTe = attendance === 'present' ? 'హాజరుగా నమోదు చేయబడ్డారు' : attendance === 'absent' ? 'గైర్హాజరుగా నమోదు చేయబడ్డారు' : 'బస్సు హాజరు నిర్ధారణ కాలేదు';
-    await enqueueTransportUsers({
-      schoolId: trip.school_id,
-      tripId: trip.id,
-      stopId,
-      key: `${trip.id}:${stopId || 'route'}:${type}:${keySuffix}:${personalized ? parent.student_id : ''}`,
-      type,
-      userIds: [parent.id],
-      vars: {
-        ...vars,
-        stopName: parent.stop_name || vars.stopName,
-        studentName: parent.student_name || 'Your child',
-        ...(type === 'TRANSPORT_BUS_DEPARTED' ? {
-          boardingStatus: boarding,
-          boardingStatus_te: boardingTe
-        } : {})
-      },
-      expiresSeconds: ['TRANSPORT_BUS_APPROACHING', 'TRANSPORT_BUS_RUNNING_LATE'].includes(type) ? 600 : 86400
-    }, db);
-  }
+      ${studentIds ? db`AND st.student_id=ANY(${db.array(studentIds)}::uuid[])` : db``}
+    ON CONFLICT(school_id,event_key) DO NOTHING`;
 }
 
 /** Lease + SKIP LOCKED permits multiple hosts and recovers crashed workers. */
@@ -91,14 +95,14 @@ export async function drainTransportOutbox(db = sql, send, limit = 30) {
         expired = !current;
       }
       if (!expired && row.trip_id && !['TRANSPORT_SOS_ALERT', 'TRANSPORT_OVERSPEED_ALERT'].includes(row.event_type)) {
+        const today = db`(now() AT TIME ZONE 'Asia/Kolkata')::date`;
         const [authorized] = await db`SELECT 1 FROM trips t JOIN student_transport st ON st.school_id=t.school_id AND st.route_id=t.route_id AND st.is_active=true
           JOIN academic_years ay ON ay.id=st.academic_year_id AND ay.school_id=st.school_id
-          JOIN student_parents sp ON sp.student_id=st.student_id AND sp.school_id=st.school_id AND sp.deleted_at IS NULL
-          JOIN parents p ON p.id=sp.parent_id AND p.school_id=st.school_id AND p.deleted_at IS NULL
-          JOIN users u ON u.person_id=p.person_id AND u.school_id=st.school_id AND u.deleted_at IS NULL AND u.account_status='active'
+          JOIN students student ON student.school_id=st.school_id AND student.id=st.student_id AND student.deleted_at IS NULL
+          JOIN LATERAL (${stopRecipientPeople(db, row.event_type === 'TRANSPORT_BUS_APPROACHING', today)}) recipient ON true
+          JOIN users u ON u.person_id=recipient.person_id AND u.school_id=st.school_id AND u.deleted_at IS NULL AND u.account_status='active'
           WHERE t.id=${row.trip_id} AND t.school_id=${row.school_id} AND u.id=${row.payload.user_id}
-          AND (now() AT TIME ZONE 'Asia/Kolkata')::date BETWEEN ay.start_date AND ay.end_date
-          AND (sp.valid_from IS NULL OR sp.valid_from<=CURRENT_DATE) AND (sp.valid_to IS NULL OR sp.valid_to>=CURRENT_DATE)
+          AND ${today} BETWEEN ay.start_date AND ay.end_date
           ${row.stop_id ? db`AND st.stop_id=${row.stop_id}` : db``} LIMIT 1`;
         expired = !authorized;
       }

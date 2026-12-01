@@ -31,7 +31,7 @@ export function validateLocationFix(raw) {
     fix_id: raw.fix_id ?? null
   };
 }
-export function normalizeLocationBatch(rawFixes, now = new Date()) {
+export function normalizeLocationBatch(rawFixes, now = new Date(), { legacy = false } = {}) {
   if (!Array.isArray(rawFixes)) throw new TypeError('fixes must be an array');
   if (!rawFixes.length || rawFixes.length > LOCATION_BATCH.MAX_FIXES) throw new RangeError('Send between 1 and 1000 fixes');
   const seen = new Set(),
@@ -41,7 +41,9 @@ export function normalizeLocationBatch(rawFixes, now = new Date()) {
     staleCount = 0,
     duplicateCount = 0;
   rawFixes.forEach((raw, index) => {
-    const fix = validateLocationFix(raw),
+    // Older Expo builds use -1 for an unknown bearing.
+    const input = legacy && raw?.heading === -1 ? { ...raw, heading: null } : raw;
+    const fix = validateLocationFix(input),
       ack = {
         index,
         fix_id: typeof raw?.fix_id === 'string' ? raw.fix_id : null
@@ -112,7 +114,7 @@ export async function ingestLocationBatch({
   now = new Date()
 }, db = sql) {
   if (!tripId || !sessionId || !deviceId || !driverId) throw transportError(409, 'TRACKING_SESSION_REQUIRED', 'Start or resume tracking before uploading locations');
-  const normalized = normalizeLocationBatch(rawFixes, now);
+  const normalized = normalizeLocationBatch(rawFixes, now, { legacy: allowLegacyAccuracy });
   return withTransportTransaction(db, async tx => {
     const [trip] = await tx`SELECT t.* FROM trips t JOIN buses b ON b.id=t.bus_id AND b.school_id=t.school_id
       WHERE t.id=${tripId} AND t.school_id=${schoolId} AND t.bus_id=${busId} AND t.driver_id=${driverId}
