@@ -6,12 +6,17 @@ import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import postgres from 'postgres';
+import { applyPaperForgeMigrations } from './paperforge_migrations.mjs';
 import 'dotenv/config';
 
 dns.setDefaultResultOrder('ipv4first');
 import { applyBatch1Migrations } from './run_batch1_migrations.js';
 import { applyBatch2Migrations, verifyBatch2Database } from './run_batch2_migrations.js';
 import { applyBatch3Migrations, verifyBatch3Database } from './run_batch3_migrations.js';
+import { applyCurriculumMigrations } from './run_curriculum_migrations.js';
+import { applyRegisteredMigrations, verifyAuthoringCatalog } from './nexmaxx/migrationPipeline.js';
+import { enabledReleaseModules, scheduledLeaveNotificationsEnabled } from '../config/compatibilityRelease.js';
+import { applyImageSchema, checkImageSchema } from '../services/images/imageSchema.js';
 
 const staffAttendanceV2MigrationName = '20260908_v418_staff_attendance_v2.sql';
 const studentLoginQrMigrationName = '20260910_v419_student_login_qr.sql';
@@ -40,12 +45,14 @@ const databaseBackupMigrationName = '20260914_v445_database_backup_subsystem.sql
 const transportReliabilityMigrationName = '20260921_transport_reliability.sql';
 const transportGpsPrecisionMigrationName = '20261103_transport_gps_precision.sql';
 const examPerSectionTimetableMigrationName = '20260923_exam_per_section_timetable.sql';
+const avatarR2CleanupMigrationName = '20260930_avatar_r2_cleanup.sql';
 const parentProfilePhotoPermissionMigrationName = '20260925_parent_profile_photo_permission.sql';
 const examHallTicketBatchesMigrationName = '20260925_exam_hall_ticket_batches.sql';
 const teacherSalaryPayrollMigrationName = '20260925_teacher_salary_payroll.sql';
 const leaveSalaryApprovalMigrationName = '20260925_leave_salary_approval.sql';
 const leavePayrollRecalculationMigrationName = '20260925_leave_payroll_recalculation.sql';
 const payrollAttendanceSummaryMigrationName = '20260925_payroll_manual_attendance_summary.sql';
+const crmHandoffCorrelationMigrationName = '20260925_crm_handoff_correlation.sql';
 const examOnlySpecialSubjectsMigrationName = '20260926_exam_only_special_subjects.sql';
 const accountsLeaveHalfDayMigrationName = '20260930_accounts_leave_half_day.sql';
 const accountsLeaveApplyOnlyMigrationName = '20260930_accounts_leave_apply_only.sql';
@@ -55,10 +62,44 @@ const studentAttendanceCalendarMigrationName = '20261115_student_attendance_cale
 const roleLoginQrMigrationName = '20261013_role_login_qr.sql';
 const librarianLibraryMigrationName = '20261104_librarian_library.sql';
 const employeeLeaveAccessMigrationName = '20261116_employee_leave_access.sql';
+const leavePartialDaysMigrationName = '20261122_leave_partial_day_compatibility.sql';
+const releaseModuleMigrationName = '20261122_release_module_grants.sql';
+const leaveSubmissionOutboxMigrationName = '20261120_leave_submission_outbox.sql';
+const dcgdProgramContentMigrationName = '20261118_dcgd_program_content.sql';
 const staffAttendanceLookupMigrationName = '20261014_staff_attendance_lookup_indexes.sql';
 const databaseBackupHardeningMigrationName = '20260914_v446_backup_subsystem_hardening.sql';
 
-async function applyNamedSqlMigration(db, filename, lockKey) {
+const curriculumRuntimeMigrations = [
+  '20260924_offline_sync_engine.sql',
+  '20260924_v458_student_learning_journey.sql',
+  '20260925_v459_management_curriculum_command_center.sql',
+  '20260925_v460_assessment_pipeline_core.sql',
+  '20260925_v461_deterministic_remediation_engine.sql',
+  '20260925_v462_content_asset_architecture.sql',
+  '20260925_v463_curriculum_analytics_backbone.sql',
+  '20261116_question_bank_bundle.sql',
+];
+
+async function applyCompatibilityRelease(db) {
+  await applyNamedSqlMigration(db, leavePartialDaysMigrationName, 4661118);
+  await applyNamedSqlMigration(db, releaseModuleMigrationName, 4691122);
+  await applyNamedSqlMigration(db, dcgdProgramContentMigrationName, 4671118);
+  const modules = enabledReleaseModules();
+  if (modules.has('paperforge_banks')) await applyPaperForgeMigrations(db);
+  if (modules.has('curriculum_v2') || modules.has('secure_media') || modules.has('fluency_improver')) {
+    await applyCurriculumMigrations(db);
+  }
+  if (modules.has('curriculum_v2')) await applyRegisteredMigrations(db, curriculumRuntimeMigrations);
+  if (modules.has('fluency_improver')) await applyNamedSqlMigration(db, '20261115_fluency_improver.sql', 2026111501, { once: true });
+  if (modules.has('school_copilot')) await applyRegisteredMigrations(db, [
+    '20261109_sic_conversations.sql', '20261109_sic_event_document_pages.sql', '20261109_sic_feedback.sql',
+  ]);
+  if (scheduledLeaveNotificationsEnabled()) await applyNamedSqlMigration(db, leaveSubmissionOutboxMigrationName, 4681120);
+  if (process.env.AVATAR_STORAGE_PROVIDER === 'r2') await applyNamedSqlMigration(db, avatarR2CleanupMigrationName, 49300930);
+  if (process.env.IMAGE_STORAGE_PROVIDER === 'r2' || process.env.IMAGE_STORAGE_REGISTRY_ENABLED === 'true') await applyImageSchema(db);
+}
+
+async function applyNamedSqlMigration(db, filename, lockKey, { once = false } = {}) {
   const body = fs.readFileSync(new URL(`../migrations/${filename}`, import.meta.url), 'utf8');
   const connection = await db.reserve();
   let transactionOpen = false;
@@ -68,13 +109,18 @@ async function applyNamedSqlMigration(db, filename, lockKey) {
     await connection`SET statement_timeout = '5min'`;
     await connection.unsafe('BEGIN');
     transactionOpen = true;
-    await connection.unsafe(body.replace(/^BEGIN;|^COMMIT;/gm, '').trim());
     await connection`CREATE TABLE IF NOT EXISTS schema_migrations (
       filename text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now()
     )`;
     await connection`REVOKE ALL ON schema_migrations FROM PUBLIC, anon, authenticated`;
-    await connection`INSERT INTO schema_migrations (filename)
-      VALUES (${filename}) ON CONFLICT (filename) DO NOTHING`;
+    const [recorded] = once
+      ? await connection`SELECT 1 FROM schema_migrations WHERE filename = ${filename}`
+      : [];
+    if (!recorded) {
+      await connection.unsafe(body.replace(/^BEGIN;|^COMMIT;/gm, '').trim());
+      await connection`INSERT INTO schema_migrations (filename)
+        VALUES (${filename}) ON CONFLICT (filename) DO NOTHING`;
+    }
     await connection.unsafe('COMMIT');
     transactionOpen = false;
   } finally {
@@ -262,9 +308,63 @@ export async function initializeReleaseDatabase(db) {
   await applyNamedSqlMigration(db, employeeLeaveAccessMigrationName, 4651116);
   await applyNamedSqlMigration(db, studentAttendanceCalendarMigrationName, 4631115);
   await applyNamedSqlMigration(db, examIntelligenceMigrationName, 4641115);
+  await applyCompatibilityRelease(db);
+}
+
+async function verifyDcgdProgramContent(db) {
+  const [row] = await db`SELECT to_regclass('public.dcgd_program_content') AS name`;
+  if (!row?.name) throw new Error('Missing release table dcgd_program_content. Run the --dcgd-program-content migration.');
+}
+
+async function verifyCompatibilityRelease(db) {
+  const [leave] = await db`
+    SELECT EXISTS (
+      SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.leave_applications'::regclass
+        AND tgname = 'trg_normalize_legacy_leave_half_day' AND tgenabled IN ('O', 'A')
+    ) AS normalizes_legacy,
+    EXISTS (
+      SELECT 1 FROM pg_constraint WHERE conrelid = 'public.leave_applications'::regclass
+        AND conname = 'chk_leave_half_day_details' AND convalidated
+    ) AS validates_details
+  `;
+  if (!leave?.normalizes_legacy || !leave.validates_details) throw new Error('Apply the rollback-compatible half-day leave migration');
+
+  if (process.env.NODE_ENV === 'production') {
+    const [mixed] = await db`SELECT 1 FROM public.leave_applications WHERE half_day AND start_date <> end_date LIMIT 1`;
+    if (mixed) throw new Error('Existing mixed-day leave records require reconciliation before a compatibility release');
+  }
+
+  const modules = enabledReleaseModules();
+  const required = [];
+  if (modules.has('curriculum_v2') || modules.has('secure_media') || modules.has('fluency_improver')) {
+    await verifyAuthoringCatalog(db);
+  }
+  if (modules.has('curriculum_v2')) required.push(
+    'sync_change_log', 'mutation_idempotency', 'student_learning_journey',
+    'management_curriculum_exceptions', 'assessment_question_snapshots', 'assessment_results',
+    'remediation_assignments', 'content_assets', 'curriculum_events', 'curriculum_question_bank_entries',
+  );
+  if (modules.has('paperforge_banks')) required.push('paperforge_school_banks', 'paperforge_paper_templates', 'paperforge_bank_topics');
+  if (modules.has('fluency_improver')) required.push('fluency_consents', 'fluency_sessions', 'fluency_custom_texts');
+  if (modules.has('school_copilot')) {
+    if (process.env.SIC_ENABLED !== 'true') throw new Error('Set SIC_ENABLED=true before enabling school_copilot');
+    await import('../routes/intelligenceCompilerRoutes.js');
+    required.push('sic_conversations', 'sic_event_document_pages');
+    const [feedback] = await db`SELECT 1 FROM schema_migrations WHERE filename = '20261109_sic_feedback.sql'`;
+    if (!feedback) throw new Error('Missing Copilot feedback migration');
+  }
+  if (scheduledLeaveNotificationsEnabled()) required.push('leave_submission_outbox');
+  if (process.env.AVATAR_STORAGE_PROVIDER === 'r2') required.push('avatar_object_cleanup');
+  if (process.env.IMAGE_STORAGE_PROVIDER === 'r2' || process.env.IMAGE_STORAGE_REGISTRY_ENABLED === 'true') await checkImageSchema(db);
+  for (const table of required) {
+    const [row] = await db`SELECT to_regclass(${'public.' + table}) AS name`;
+    if (!row?.name) throw new Error(`Enabled workflow requires public.${table}`);
+  }
 }
 
 export async function verifyReleaseDatabase(db) {
+  await verifyDcgdProgramContent(db);
+  await verifyCompatibilityRelease(db);
   const required = ['school_automation_rules','automation_execution_logs','student_fees','fee_transactions','receipts','fines','fine_categories','fine_policies'];
   for (const name of required) {
     const [row] = await db`SELECT to_regclass(${`public.${name}`}) AS name`;
@@ -478,6 +578,12 @@ export async function verifyReleaseDatabase(db) {
   const [attendanceCalendarCheck] = await db`SELECT to_regclass('public.attendance_calendar_policies') AS policies,
     to_regclass('public.attendance_report_finalizations') AS reports, to_regclass('public.attendance_calendar_alerts') AS alerts`;
   if (!attendanceCalendarCheck || Object.values(attendanceCalendarCheck).some(value => !value)) throw new Error('Student attendance calendar migration is missing');
+  const [leavePartialCheck] = await db`
+    SELECT count(*)::int AS columns FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'leave_applications'
+      AND column_name IN ('half_day_date', 'half_day_period')
+  `;
+  if (leavePartialCheck?.columns !== 2) throw new Error('Partial-day leave migration is missing');
   return { ready: true, migrationScope: 'Batches 1-3 + Staff Attendance V2 + Smart Popup Manager + Academic Calendar + Academic Planner + Content Engine + Database Backups + Library', freshBaseline: readReleaseBaseline().manifest.id };
 }
 
@@ -489,8 +595,8 @@ function sessionConnectionUrl(source) {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const mode = process.argv[2];
-  if (!['--init','--upgrade','--check','--student-login-qr','--library','--attendance-calendar','--exam-intelligence'].includes(mode)) {
-    throw new Error('Usage: node scripts/migrate_release.js --init | --upgrade | --check | --student-login-qr | --library | --attendance-calendar | --exam-intelligence');
+  if (!['--init','--upgrade','--check','--compatibility-release','--student-login-qr','--library','--attendance-calendar','--exam-intelligence','--leave-partial-days','--leave-submission-outbox','--dcgd-program-content','--paperforge-templates'].includes(mode)) {
+    throw new Error('Usage: node scripts/migrate_release.js --init | --upgrade | --check | --compatibility-release | --student-login-qr | --library | --attendance-calendar | --exam-intelligence | --leave-partial-days | --leave-submission-outbox | --dcgd-program-content | --paperforge-templates');
   }
   const source = process.env.DATABASE_URL_DIRECT || process.env.DATABASE_URL;
   if (!source) throw new Error('Set DATABASE_URL_DIRECT to a direct/session connection');
@@ -502,6 +608,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const db = postgres(connectionUrl, { max: 2, prepare: false, ssl: local ? false : 'require' });
   try {
     if (mode==='--init') await initializeReleaseDatabase(db);
+    if (mode==='--compatibility-release') await applyCompatibilityRelease(db);
     if (mode==='--upgrade') {
       await applyBatch1Migrations(db);
       await applyBatch2Migrations(db);
@@ -541,6 +648,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       await applyNamedSqlMigration(db, leaveSalaryApprovalMigrationName, 4520925);
       await applyNamedSqlMigration(db, leavePayrollRecalculationMigrationName, 4530925);
       await applyNamedSqlMigration(db, payrollAttendanceSummaryMigrationName, 4540925);
+      await applyNamedSqlMigration(db, crmHandoffCorrelationMigrationName, 4550925);
       await applyNamedSqlMigration(db, examOnlySpecialSubjectsMigrationName, 4550926);
       await applyNamedSqlMigration(db, accountsLeaveHalfDayMigrationName, 4560930);
       await applyNamedSqlMigration(db, accountsLeaveApplyOnlyMigrationName, 4570930);
@@ -550,8 +658,22 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       await applyNamedSqlMigration(db, employeeLeaveAccessMigrationName, 4651116);
       await applyNamedSqlMigration(db, studentAttendanceCalendarMigrationName, 4631115);
       await applyNamedSqlMigration(db, examIntelligenceMigrationName, 4641115);
+      await applyCompatibilityRelease(db);
     }
-    if (mode==='--exam-intelligence') {
+    if (mode==='--paperforge-templates') {
+      await applyPaperForgeMigrations(db);
+      console.log('PaperForge templates and topic index are installed');
+    } else if (mode==='--dcgd-program-content') {
+      await applyNamedSqlMigration(db, dcgdProgramContentMigrationName, 4671118);
+      await verifyDcgdProgramContent(db);
+      console.log('DCGD program content storage is installed');
+    } else if (mode==='--leave-submission-outbox') {
+      await applyNamedSqlMigration(db, leaveSubmissionOutboxMigrationName, 4681120);
+      console.log('Scheduled leave submission outbox is installed');
+    } else if (mode==='--leave-partial-days') {
+      await applyNamedSqlMigration(db, leavePartialDaysMigrationName, 4661118);
+      console.log('Half-day dates and morning/afternoon sessions are installed');
+    } else if (mode==='--exam-intelligence') {
       await applyNamedSqlMigration(db, examIntelligenceMigrationName, 4641115);
       console.log('Exam Intelligence storage installed; school flags remain unchanged');
     } else if (mode==='--attendance-calendar') {

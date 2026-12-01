@@ -1,6 +1,6 @@
 import sql from '../db.js';
 import { createHash } from 'node:crypto';
-import { buildSnapshot, compareSubjects, insightsFor, CALCULATION_VERSION, DEFAULT_POLICY, csvCell, statistics } from './examIntelligenceModel.js';
+import { buildSnapshot, compareSubjects, insightsFor, CALCULATION_VERSION, DEFAULT_POLICY, INCOMPLETE_ENTRY_STATES, csvCell, statistics } from './examIntelligenceModel.js';
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 export function failure(message, status = 400) {
   return Object.assign(new Error(message), {
@@ -178,10 +178,12 @@ export async function snapshot(schoolId, input, db = sql, config, sectionIds) {
       EXISTS(SELECT 1 FROM student_enrollments other WHERE other.school_id = ${schoolId} AND other.student_id = se.student_id AND other.id <> se.id AND other.deleted_at IS NULL AND other.start_date <= p.assessment_date AND (other.end_date IS NULL OR other.end_date >= p.assessment_date)) AS ambiguous_enrollment
     FROM effective_papers p
     JOIN subjects sub ON sub.id = p.subject_id AND sub.school_id = ${schoolId} AND sub.deleted_at IS NULL
-    JOIN student_enrollments se ON se.class_section_id = p.section_id_at_exam AND se.school_id = ${schoolId} AND se.academic_year_id = ${exam.academic_year_id}
+    LEFT JOIN (
+      student_enrollments se
+      JOIN students st ON st.id = se.student_id AND st.school_id = ${schoolId} AND st.deleted_at IS NULL
+      JOIN persons person ON person.id = st.person_id AND person.school_id = ${schoolId}
+    ) ON se.class_section_id = p.section_id_at_exam AND se.school_id = ${schoolId} AND se.academic_year_id = ${exam.academic_year_id}
       AND se.deleted_at IS NULL AND se.start_date <= p.assessment_date AND (se.end_date IS NULL OR se.end_date >= p.assessment_date)
-    JOIN students st ON st.id = se.student_id AND st.school_id = ${schoolId} AND st.deleted_at IS NULL
-    JOIN persons person ON person.id = st.person_id AND person.school_id = ${schoolId}
     LEFT JOIN marks m ON m.exam_subject_id = p.id AND m.student_enrollment_id = se.id AND m.school_id = ${schoolId}
     ORDER BY p.section_id_at_exam,p.subject_id,se.student_id LIMIT 50001`;
   if (rows.length > 50000) throw failure('This scope exceeds 50,000 scheduled results. Select a class to continue.', 422);
@@ -210,7 +212,7 @@ export async function snapshot(schoolId, input, db = sql, config, sectionIds) {
     rows
   })).digest('hex');
   const [undated] = await db`SELECT count(*)::int AS n FROM exam_subjects WHERE school_id = ${schoolId} AND exam_id = ${exam.id} AND deleted_at IS NULL AND exam_date IS NULL AND ${exam.start_date}::date IS NULL`;
-  if (undated.n) built.provenance.limitations.push(`${undated.n} undated papers cannot resolve a historical cohort and are excluded.`);
+  if (undated.n) built.provenance.limitations.push(`${undated.n} undated papers have no assessment-time cohort.`);
   return built;
 }
 export async function report(schoolId, filters, db = sql, sectionIds) {
@@ -285,24 +287,32 @@ export function studentRows(result, input = {}) {
   if (!['name', 'percentage', 'support'].includes(sort)) throw failure('Invalid sort');
   const query = String(input.search || '').trim().toLocaleLowerCase();
   if (query.length > 100 || typeof input.search === 'object') throw failure('Invalid search');
-  if (input.state && !['assessed', 'absent', 'medical_absence', 'exempt', 'pending', 'withheld', 'invalid', 'unsubmitted', 'support', 'highest', 'lowest', 'borderline', 'next_grade', 'improving', 'declining'].includes(input.state)) throw failure('Invalid result filter');
+  if (input.state && !['assessed', 'absent', 'medical_absence', 'exempt', 'pending', 'withheld', 'invalid', 'unsubmitted', 'support', 'nonparticipating', 'incomplete_entry', 'highest', 'lowest', 'borderline', 'next_grade', 'improving', 'declining'].includes(input.state)) throw failure('Invalid result filter');
   const subjectId = current.provenance.filters.subject_id;
-  const selectedSubjects = current.subjects.filter(s => !subjectId || s.subject_id === subjectId);
-  let students = current.students.filter(s => !query || `${s.display_name} ${s.admission_no}`.toLocaleLowerCase().includes(query));
-  if (input.state) students = students.filter(s => s.subjects.some(r => {
-    if (subjectId && r.subject_id !== subjectId) return false;
-    const subject = selectedSubjects.find(v => v.key === `${r.class_section_id}:${r.subject_id}`);
-    if (input.state === 'support') return r.passed === false && r.published;
-    if (input.state === 'highest' || input.state === 'lowest') return r.published && r.percentage != null && r.percentage === subject?.statistics[input.state === 'highest' ? 'maximum' : 'minimum'];
-    if (input.state === 'next_grade') return r.published && r.next_grade_gap_pp != null && r.next_grade_gap_pp <= current.policy.borderline_pp;
-    if (input.state === 'borderline') return r.published && r.state === 'assessed' && subject?.passing_marks != null && Math.abs(r.percentage - subject.passing_marks / subject.max_marks * 100) <= current.policy.borderline_pp;
-    if (input.state === 'improving' || input.state === 'declining') {
-      const comparison = comparisons.find(c => c.key === subject?.key)?.comparison;
-      const delta = comparison?.chronology === 'forward' ? comparison.matched.find(m => m.student_id === s.student_id)?.delta_pp : null;
-      return delta != null && (input.state === 'improving' ? delta > 0 : delta < 0);
+  const selectedSubjects = new Map(current.subjects.map(s => [s.key, s]));
+  const comparisonBySubject = new Map(comparisons.map(c => [c.key, c.comparison]));
+  let students = current.students.filter(s =>
+    (!subjectId || s.subjects.some(r => r.subject_id === subjectId)) &&
+    (!query || `${s.display_name} ${s.admission_no}`.toLocaleLowerCase().includes(query))
+  );
+  const matchesState = r => {
+    const state = input.state;
+    if (state === 'support') return r.passed === false;
+    if (state === 'nonparticipating') return r.state !== 'assessed' && r.state !== 'exempt';
+    if (state === 'incomplete_entry') return INCOMPLETE_ENTRY_STATES.includes(r.state);
+    if (state === 'next_grade') return r.next_grade_gap_pp != null && r.next_grade_gap_pp <= current.policy.borderline_pp;
+    const key = `${r.class_section_id}:${r.subject_id}`;
+    const subject = selectedSubjects.get(key);
+    if (state === 'highest' || state === 'lowest') return r.percentage != null && r.percentage === subject?.statistics[state === 'highest' ? 'maximum' : 'minimum'];
+    if (state === 'borderline') return r.state === 'assessed' && subject?.passing_marks != null && Math.abs(r.percentage - subject.passing_marks / subject.max_marks * 100) <= current.policy.borderline_pp;
+    if (state === 'improving' || state === 'declining') {
+      const comparison = comparisonBySubject.get(key);
+      const delta = comparison?.chronology === 'forward' ? comparison.matched.find(m => m.student_id === r.student_id)?.delta_pp : null;
+      return delta != null && (state === 'improving' ? delta > 0 : delta < 0);
     }
-    return r.state === input.state;
-  }));
+    return r.state === state;
+  };
+  if (input.state) students = students.filter(s => s.subjects.some(r => (!subjectId || r.subject_id === subjectId) && matchesState(r)));
   students.sort((a, b) => sort === 'percentage' ? (b.percentage ?? -1) - (a.percentage ?? -1) || a.display_name.localeCompare(b.display_name) : sort === 'support' ? b.support_subjects.length - a.support_subjects.length || a.display_name.localeCompare(b.display_name) : a.display_name.localeCompare(b.display_name));
   return {
     page,
@@ -316,16 +326,17 @@ export function studentRows(result, input = {}) {
         subject_name: r.subject_name,
         class_section_id: r.class_section_id,
         state: r.state,
-        score: r.published ? r.score : null,
+        score: r.score,
         max_marks: r.max_marks,
-        percentage: r.published ? r.percentage : null,
+        percentage: r.percentage,
         grade: r.grade,
-        pass_margin_marks: r.published ? r.pass_margin_marks : null,
-        next_grade: r.published ? r.next_grade : null,
-        next_grade_gap_pp: r.published ? r.next_grade_gap_pp : null,
-        next_grade_gap_marks: r.published ? r.next_grade_gap_marks : null,
-        passed: r.published ? r.passed : null,
-        published: r.published
+        pass_margin_marks: r.pass_margin_marks,
+        next_grade: r.next_grade,
+        next_grade_gap_pp: r.next_grade_gap_pp,
+        next_grade_gap_marks: r.next_grade_gap_marks,
+        passed: r.passed,
+        published: r.published,
+        ...(subjectId && input.state ? { matches_filter: matchesState(r) } : {})
       }))
     }))
   };
@@ -360,7 +371,7 @@ export async function studentProfile(schoolId, filters, db = sql) {
   }
   const student = current.students.find(s => s.student_id === filters.student_id);
   if (!student) throw failure('Student not found in the assessment-time cohort', 404);
-  const historyExams = await db`SELECT id,start_date FROM exams WHERE school_id = ${schoolId} AND deleted_at IS NULL AND results_published = true AND start_date <= ${current.exam.start_date}::date AND id <> ${current.exam.id} ORDER BY start_date DESC,id LIMIT 7`;
+  const historyExams = await db`SELECT id,start_date FROM exams WHERE school_id = ${schoolId} AND deleted_at IS NULL AND status::text <> 'cancelled' AND start_date <= ${current.exam.start_date}::date AND id <> ${current.exam.id} ORDER BY start_date DESC,id LIMIT 7`;
   const history = [];
   for (const e of historyExams.reverse()) {
     const sections = await assessmentSections(schoolId, student.student_id, e.id, db);
@@ -395,8 +406,8 @@ export async function studentProfile(schoolId, filters, db = sql) {
         exam_name: s.exam.name,
         date: cohort?.assessment_date ?? s.exam.start_date,
         class_section_id: record?.class_section_id,
-        percentage: record?.published ? record?.percentage ?? null : null,
-        passed: record?.published && compatible ? record?.passed ?? null : null,
+        percentage: record?.percentage ?? null,
+        passed: compatible ? record?.passed ?? null : null,
         cohort_n: cohort?.statistics.n ?? 0,
         source_revision: s.provenance.source_revision,
         class_mean: cohort?.statistics.mean ?? null,
@@ -420,13 +431,13 @@ export async function studentProfile(schoolId, filters, db = sql) {
       subject_id: r.subject_id,
       subject_name: r.subject_name,
       state: r.state,
-      score: r.published ? r.score : null,
+      score: r.score,
       max_marks: r.max_marks,
-      percentage: r.published ? r.percentage : null,
+      percentage: r.percentage,
       grade: r.grade,
       passing_marks: subject?.passing_marks,
       benchmark: subject?.statistics,
-      deviation_pp: r.published && r.percentage != null && subject?.statistics.mean != null ? r.percentage - subject.statistics.mean : null,
+      deviation_pp: r.percentage != null && subject?.statistics.mean != null ? r.percentage - subject.statistics.mean : null,
       change_pp: prior?.compatible && last?.compatible && prior?.percentage != null && last?.percentage != null ? last.percentage - prior.percentage : null,
       cohort_change_pp: prior?.compatible && last?.compatible && prior?.class_mean != null && last?.class_mean != null ? last.class_mean - prior.class_mean : null,
       trend: downward ? 'Three-assessment decline' : upward ? 'Three-assessment improvement' : 'No sustained trend established',
@@ -529,8 +540,8 @@ export async function createActions(schoolId, userId, payload, db = sql) {
         exam_type: result.current.exam.exam_type,
         max_marks: r.max_marks,
         passing_marks: r.passing_marks,
-        score: r.published ? r.score : null,
-        percentage: r.published ? r.percentage : null,
+        score: r.score,
+        percentage: r.percentage,
         state: r.state,
         benchmark: result.current.subjects.find(s => s.key === `${r.class_section_id}:${r.subject_id}`)?.statistics,
         policy_version: result.current.subjects.find(s => s.key === `${r.class_section_id}:${r.subject_id}`)?.policy_version
@@ -627,10 +638,10 @@ export async function updateAction(schoolId, userId, id, payload, db = sql) {
           return {
             subject_id: before.subject_id,
             before_percentage: before.percentage,
-            after_percentage: after?.published ? after.percentage : null,
+            after_percentage: after?.percentage ?? null,
             comparison_status: comparison.status,
             limitations: comparison.limitations,
-            delta_pp: comparison.status !== 'unsuitable' && before.percentage != null && after?.published && after.percentage != null ? after.percentage - before.percentage : null
+            delta_pp: comparison.status !== 'unsuitable' && before.percentage != null && after?.percentage != null ? after.percentage - before.percentage : null
           };
         })
       };
@@ -653,7 +664,7 @@ export function exportReport(result, input = {}) {
     const selectedLearners = result.current.students.filter(s => !report.provenance.filters.student_id || s.student_id === report.provenance.filters.student_id);
     if (selectedLearners.length > 1000) throw failure('Student export exceeds 1,000 learners', 422);
     rows.push([], ['Student ID', 'Admission', 'Name', 'Subject', 'State', 'Obtained', 'Maximum', 'Percentage']);
-    for (const student of selectedLearners) for (const s of student.subjects.filter(s => !report.provenance.filters.subject_id || s.subject_id === report.provenance.filters.subject_id)) rows.push([student.student_id, student.admission_no, student.display_name, s.subject_name, s.state, s.published ? s.score : null, s.max_marks, s.published ? s.percentage : null]);
+    for (const student of selectedLearners) for (const s of student.subjects.filter(s => !report.provenance.filters.subject_id || s.subject_id === report.provenance.filters.subject_id)) rows.push([student.student_id, student.admission_no, student.display_name, s.subject_name, s.state, s.score, s.max_marks, s.percentage]);
   }
   return {
     filename: `exam-intelligence-${result.current.exam.id}.csv`,
@@ -677,7 +688,7 @@ export async function legacyAnalyticsReport(schoolId, filters, db = sql) {
   if (filters.student_id && !selected) throw failure('Student not found in the assessment-time cohort', 404);
   const subjects = current.subjects.map(s => {
     const own = s.records.find(r => r.student_id === filters.student_id),
-      validOwn = own?.state === 'assessed' && own?.published;
+      validOwn = own?.state === 'assessed';
     return {
       subject_id: s.subject_id,
       subject_name: s.subject_name,
@@ -776,7 +787,7 @@ export async function trendHistory(schoolId, filters, db = sql) {
   const loaded = await report(schoolId, filters, db),
     current = loaded.current;
   if (!filters.class_section_id) throw failure('Select a class for the trend explorer');
-  const exams = await db`SELECT id FROM exams WHERE school_id=${schoolId} AND academic_year_id=${current.exam.academic_year_id} AND deleted_at IS NULL AND results_published=true AND start_date<=${current.exam.start_date}::date AND id<>${current.exam.id} ORDER BY start_date DESC,id LIMIT 7`;
+  const exams = await db`SELECT id FROM exams WHERE school_id=${schoolId} AND academic_year_id=${current.exam.academic_year_id} AND deleted_at IS NULL AND status::text <> 'cancelled' AND start_date<=${current.exam.start_date}::date AND id<>${current.exam.id} ORDER BY start_date DESC,id LIMIT 7`;
   const points = [];
   for (const exam of exams.reverse()) {
     const past = await snapshot(schoolId, {
@@ -849,16 +860,16 @@ export async function compareStudents(schoolId, filters, peerId, db = sql) {
         comparison = compareSubjects(left, right, current.policy);
       return {
         subject_name: a.subject_name,
-        first_percentage: a.published ? a.percentage : null,
-        first_score: a.published ? a.score : null,
+        first_percentage: a.percentage,
+        first_score: a.score,
         first_maximum: a.max_marks,
-        second_percentage: b?.published ? b.percentage : null,
-        second_score: b?.published ? b.score : null,
+        second_percentage: b?.percentage ?? null,
+        second_score: b?.score ?? null,
         second_maximum: b?.max_marks ?? null,
         first_state: a.state,
         second_state: b?.state ?? 'not_applicable',
         status: comparison.status,
-        difference_pp: comparison.status !== 'unsuitable' && a.published && b?.published && a.percentage != null && b.percentage != null ? a.percentage - b.percentage : null,
+        difference_pp: comparison.status !== 'unsuitable' && a.percentage != null && b?.percentage != null ? a.percentage - b.percentage : null,
         limitations: comparison.limitations
       };
     })

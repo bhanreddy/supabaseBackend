@@ -436,6 +436,63 @@ test('school marks export creates an overview and one sheet per class-section', 
   assert.equal(overview[6][2], 'B');
 });
 
+test('Accounts Special Exam workbook uses CCE grades and averages the subject GPAs', () => {
+  const papers = [
+    { exam_subject_id: 'english', subject_name: 'English', max_marks: 100, assessment_schema: 'consolidated' },
+    { exam_subject_id: 'art', subject_name: 'Art', max_marks: 25, assessment_schema: 'component',
+      participation_max_marks: 5, written_work_max_marks: 5, project_work_max_marks: 5, slip_test_max_marks: 10 },
+  ];
+  const english = { exam_subject_id: 'english', mark_id: 'mark-english', marks_obtained: 90.25, passing_marks: 35 };
+  const art = { exam_subject_id: 'art', mark_id: 'mark-art', marks_obtained: 20, passing_marks: 9,
+    participation_marks: 5, written_work_marks: 4.25, project_work_marks: 3.5, slip_test_marks: 5 };
+  const student = (name, subjects, rank) => ({ student_name: name, subjects, rank, ...classifyMarksResult(papers, subjects) });
+  const section = { classSection: { class_name: '8', section_name: 'A' }, papers, students: [
+    student('Complete', [english, art], 1),
+    student('Absent', [{ ...english, is_absent: true }, art], 3),
+    student('Incomplete', [english], 2),
+    student('Zero', [{ ...english, marks_obtained: 0 }, art], 3),
+    student('Unmarked', [], null),
+    student('91% in every subject', [
+      { ...english, marks_obtained: 91 },
+      { ...art, written_work_marks: 5, project_work_marks: 5, slip_test_marks: 7.75 },
+    ], 1),
+  ] };
+  const schoolBook = XLSX.read(buildSchoolMarksWorkbook({ exam: { exam_type: 'special' }, sections: [section] }),
+    { type: 'buffer', cellNF: true });
+  const sheet = schoolBook.Sheets['8-A'];
+  const rows = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '' });
+  assert.deepEqual(rows[6].slice(4), [
+    'Marks /100', 'Grade', 'Percentage', 'GPA',
+    'Participation /5', 'Written /5', 'Project /5', 'Slip Test /10', 'Total /25', 'Grade', 'Percentage', 'GPA',
+    'Total Percentage', 'Total Marks', 'Total Maximum', 'CGPA', 'Rank', 'Result', 'Entry Status',
+  ]);
+  assert.deepEqual(rows[7].slice(4), [
+    90.25, 'A2', 90.25, 9, 5, 4.25, 3.5, 5, 17.75, 'B1', 71, 8,
+    86.4, 108, 125, 8.5, 1, 'Pass', 'Complete',
+  ]);
+  assert.deepEqual(rows[8].slice(4, 8), ['AB', 'AB', 'AB', 3]);
+  assert.deepEqual(rows[8].slice(16), [14.2, 17.75, 125, 5.5, 3, 'Fail (Absent)', 'Complete']);
+  assert.deepEqual(rows[9].slice(8, 16), Array(8).fill(''));
+  assert.deepEqual(rows[9].slice(16), [90.25, 90.25, 100, '', 2, 'Incomplete', '1/2 entered']);
+  assert.deepEqual(rows[10].slice(4, 8), [0, 'D2', 0, 3]);
+  assert.deepEqual(rows[11].slice(4, 20), Array(16).fill(''));
+  assert.deepEqual(rows[12].slice(4, 8), [91, 'A1', 91, 10]);
+  assert.deepEqual(rows[12].slice(12, 20), [22.75, 'A1', 91, 10, 91, 113.75, 125, 10]);
+  assert.equal(sheet.G8.w, '90.25%');
+  assert.equal(sheet.Q8.w, '86.40%');
+  assert.equal(sheet.T8.w, '8.50');
+  assert.equal(sheet.T13.w, '10.00');
+  assert.equal(sheet['!autofilter'].ref, 'A7:W13');
+  assert.deepEqual(sheet['!merges'].slice(-3), [
+    { s: { r: 5, c: 4 }, e: { r: 5, c: 7 } },
+    { s: { r: 5, c: 8 }, e: { r: 5, c: 15 } },
+    { s: { r: 5, c: 16 }, e: { r: 5, c: 22 } },
+  ]);
+  const staffBook = XLSX.read(buildClassMarksWorkbook({ ...section, exam: { exam_type: 'special' } }), { type: 'buffer' });
+  const staffRows = XLSX.utils.sheet_to_json(staffBook.Sheets['Class Marks'], { header: 1, defval: '' });
+  assert.deepEqual(staffRows[6].slice(12), ['Total Obtained', 'Total Maximum', 'Percentage', 'Rank', 'Result', 'Entry Status']);
+});
+
 test('accounts school-wide export totals every section with the same formula as the staff export', () => {
   const papers = [
     { exam_subject_id: 'eng', subject_name: 'English', assessment_schema: 'consolidated', max_marks: 50 },

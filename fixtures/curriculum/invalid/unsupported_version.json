@@ -1,0 +1,26 @@
+{
+  "schema_version": "99.0.0",
+  "package_key": "unsupported-version-test",
+  "package_version": "1.0.0",
+  "school_id": 1,
+  "curriculum": {
+    "code": "CUR-FUTURE-VER",
+    "name": "Future Schema Version Test",
+    "academic_year": "2026 - 27",
+    "board_or_framework": "NCERT",
+    "grade": "1",
+    "subject": "Mathematics",
+    "default_language": "en",
+    "intended_release_version": "1.0.0"
+  },
+  "entities": {
+    "nodes": [
+      {
+        "external_key": "UNIT-01",
+        "type": "unit",
+        "parent_key": null,
+        "title": "Unit 1"
+      }
+    ]
+  }
+}

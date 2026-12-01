@@ -1,6 +1,7 @@
 import { subjectObtained, selectScoringSubjects, summarizeStudentMarks } from './marksTotalsService.js';
 import { rankResultRows } from './resultRankingService.js';
-export const CALCULATION_VERSION = 'exam-intelligence/1.0.0';
+export const INCOMPLETE_ENTRY_STATES = ['unsubmitted', 'pending', 'invalid'];
+export const CALCULATION_VERSION = 'exam-intelligence/1.1.0';
 export const DEFAULT_POLICY = Object.freeze({
   minimum_sample: 10,
   decline_pp: 10,
@@ -109,8 +110,8 @@ export function compareSubjects(current, baseline, policy = {}) {
     if (current.passing_marks == null || baseline.passing_marks == null || Math.abs(Number(current.passing_marks) / Number(current.max_marks) - Number(baseline.passing_marks) / Number(baseline.max_marks)) > 1e-10) reasons.push('Pass rules differ or are unavailable.');
   }
   const status = reasons.length ? 'unsuitable' : 'normalized_with_limitations';
-  const before = new Map((baseline?.records || []).filter(r => r.state === 'assessed' && r.published).map(r => [r.student_id, r]));
-  const after = (current?.records || []).filter(r => r.state === 'assessed' && r.published);
+  const before = new Map((baseline?.records || []).filter(r => r.state === 'assessed').map(r => [r.student_id, r]));
+  const after = (current?.records || []).filter(r => r.state === 'assessed');
   const afterIds = new Set(after.map(r => r.student_id));
   const matched = after.filter(r => before.has(r.student_id)).map(r => ({
     student_id: r.student_id,
@@ -149,7 +150,7 @@ export function compareSubjects(current, baseline, policy = {}) {
     current_distribution: current?.distribution ?? [],
     band_migration: status === 'unsuitable' ? [] : migration,
     reasons_detail: 'Band migration uses fixed analytical 20-percentage-point bands, not school grades.',
-    limitations: ['Normalization does not establish equal difficulty, syllabus coverage or accommodations.', 'Change describes matched published records; it does not establish causation.', ...(chronology === 'forward' ? [] : ['Assessments are not in forward chronological order; differences are descriptive, not temporal growth.'])],
+    limitations: ['Normalization does not establish equal difficulty, syllabus coverage or accommodations.', 'Change describes matched valid assessed records; it does not establish causation.', ...(chronology === 'forward' ? [] : ['Assessments are not in forward chronological order; differences are descriptive, not temporal growth.'])],
     matched_n: matched.length,
     current_n: after.length,
     baseline_n: before.size,
@@ -186,30 +187,6 @@ export function buildSnapshot({
   for (const row of rows) {
     if (!offerings.has(row.class_section_id)) offerings.set(row.class_section_id, new Map());
     offerings.get(row.class_section_id).set(row.exam_subject_id || row.subject_id, row);
-    const result = classifyResult(row);
-    const grade = exam.results_published ? gradeFor(result.percentage, grades) : null;
-    const nextGrade = grade == null ? null : [...grades].filter(b => Number(b.min_percentage) > result.percentage).sort((a, b) => Number(a.min_percentage) - Number(b.min_percentage))[0];
-    const record = {
-      student_id: row.student_id,
-      enrollment_id: row.enrollment_id,
-      display_name: row.display_name,
-      admission_no: row.admission_no,
-      class_section_id: row.class_section_id,
-      state: result.state,
-      reason: result.reason ?? null,
-      score: result.score,
-      max_marks: finite(row.max_marks),
-      percentage: result.percentage ?? null,
-      published: exam.results_published === true,
-      grade,
-      pass_margin_marks: result.state === 'assessed' && finite(row.passing_marks) != null ? result.score - Number(row.passing_marks) : null,
-      next_grade: nextGrade?.grade ?? null,
-      next_grade_gap_pp: nextGrade ? Number(nextGrade.min_percentage) - result.percentage : null,
-      next_grade_gap_marks: nextGrade ? Number(nextGrade.min_percentage) / 100 * Number(row.max_marks) - result.score : null,
-      mark_id: row.mark_id,
-      updated_at: row.mark_updated_at,
-      passed: result.state === 'assessed' && finite(row.passing_marks) != null && finite(row.passing_marks) >= 0 && finite(row.passing_marks) <= finite(row.max_marks) ? result.score >= Number(row.passing_marks) : null
-    };
     const key = `${row.class_section_id}:${row.subject_id}`;
     if (!subjects.has(key)) subjects.set(key, {
       key,
@@ -233,6 +210,31 @@ export function buildSnapshot({
       date_source: row.date_source,
       records: []
     });
+    if (!row.student_id) continue;
+    const result = classifyResult(row);
+    const grade = gradeFor(result.percentage, grades);
+    const nextGrade = grade == null ? null : [...grades].filter(b => Number(b.min_percentage) > result.percentage).sort((a, b) => Number(a.min_percentage) - Number(b.min_percentage))[0];
+    const record = {
+      student_id: row.student_id,
+      enrollment_id: row.enrollment_id,
+      display_name: row.display_name,
+      admission_no: row.admission_no,
+      class_section_id: row.class_section_id,
+      state: result.state,
+      reason: result.reason ?? null,
+      score: result.score,
+      max_marks: finite(row.max_marks),
+      percentage: result.percentage ?? null,
+      published: exam.results_published === true,
+      grade,
+      pass_margin_marks: result.state === 'assessed' && finite(row.passing_marks) != null ? result.score - Number(row.passing_marks) : null,
+      next_grade: nextGrade?.grade ?? null,
+      next_grade_gap_pp: nextGrade ? Number(nextGrade.min_percentage) - result.percentage : null,
+      next_grade_gap_marks: nextGrade ? Number(nextGrade.min_percentage) / 100 * Number(row.max_marks) - result.score : null,
+      mark_id: row.mark_id,
+      updated_at: row.mark_updated_at,
+      passed: result.state === 'assessed' && finite(row.passing_marks) != null && finite(row.passing_marks) >= 0 && finite(row.passing_marks) <= finite(row.max_marks) ? result.score >= Number(row.passing_marks) : null
+    };
     subjects.get(key).records.push(record);
     if (!learners.has(row.student_id)) learners.set(row.student_id, {
       student_id: row.student_id,
@@ -250,7 +252,7 @@ export function buildSnapshot({
     });
   }
   for (const subject of subjects.values()) {
-    const valid = subject.records.filter(r => r.state === 'assessed' && r.published);
+    const valid = subject.records.filter(r => r.state === 'assessed');
     subject.statistics = statistics(valid.map(r => r.percentage));
     subject.raw_statistics = statistics(valid.map(r => r.score));
     subject.states = Object.fromEntries(['assessed', 'absent', 'exempt', 'medical_absence', 'pending', 'withheld', 'invalid', 'unsubmitted'].map(s => [s, subject.records.filter(r => r.state === s).length]));
@@ -260,7 +262,7 @@ export function buildSnapshot({
       denominator: subject.eligible_n,
       percentage: ratio(subject.states.assessed, subject.eligible_n)
     };
-    const entered = subject.records.filter(r => !['unsubmitted', 'pending', 'invalid'].includes(r.state)).length;
+    const entered = subject.records.filter(r => !INCOMPLETE_ENTRY_STATES.includes(r.state)).length;
     subject.entry_completion = {
       numerator: entered,
       denominator: subject.records.length,
@@ -299,7 +301,7 @@ export function buildSnapshot({
     const required = classPolicy.required_subject_ids ? effective.filter(s => classPolicy.required_subject_ids.includes(s.subject_id)) : effective;
     const validRequired = required.filter(s => ['assessed', 'absent'].includes(s.state));
     const stableCohort = new Set(required.map(s => s.class_section_id)).size === 1;
-    const complete = stableCohort && exam.results_published === true && classPolicy.eligibility_confirmed === true && required.length > 0 && validRequired.length === required.length && expectedSubjects.length === required.length;
+    const complete = stableCohort && classPolicy.eligibility_confirmed === true && required.length > 0 && validRequired.length === required.length && expectedSubjects.length === required.length;
     const totals = summarizeStudentMarks({
       papers: required,
       subjects: required
@@ -318,7 +320,7 @@ export function buildSnapshot({
       obtained: complete ? totals.total_obtained : null,
       maximum: complete ? totals.total_max : null,
       all_subjects_passed: complete && required.every(s => s.passed != null || ['absent', 'medical_absence'].includes(s.state)) ? required.every(s => s.passed === true) : null,
-      support_subjects: learner.subjects.filter(s => s.passed === false && s.published).map(s => s.subject_id),
+      support_subjects: learner.subjects.filter(s => s.passed === false).map(s => s.subject_id),
       rank: null,
       percentile: null
     };
@@ -346,9 +348,8 @@ export function buildSnapshot({
     return a;
   }, {});
   const passKnown = completeStudents.filter(s => s.all_subjects_passed != null);
-  const totalEntries = rows.length,
+  const totalEntries = list.reduce((total, subject) => total + subject.records.length, 0),
     eligible = totalEntries - (counts.exempt || 0);
-  const validMarks = list.flatMap(s => s.records).filter(r => r.state === 'assessed' && r.published);
   const comparableGroups = [...new Set(list.map(s => s.class_id))];
   const summary = {
     students: students.length,
@@ -369,10 +370,10 @@ export function buildSnapshot({
       percentage: ratio(counts.assessed || 0, eligible)
     },
     entry_completion: {
-      numerator: totalEntries - (counts.unsubmitted || 0) - (counts.pending || 0) - (counts.invalid || 0),
+      numerator: totalEntries - INCOMPLETE_ENTRY_STATES.reduce((n, state) => n + (counts[state] || 0), 0),
       denominator: totalEntries
     },
-    needing_support: new Set(validMarks.filter(r => r.passed === false).map(r => r.student_id)).size,
+    needing_support: students.filter(s => s.support_subjects.length > 0).length,
     states: counts,
     invalid_records: counts.invalid || 0,
     verified_completion: null
@@ -384,7 +385,7 @@ export function buildSnapshot({
     filters,
     publication: exam.results_published ? 'published' : 'unpublished',
     cohort_definition: 'Enrollment inclusive start/end dates at each scheduled paper date; exam start date fallback is disclosed. Current student/enrollment status is not used.',
-    achievement_definition: 'Valid assessed published results only; zero is assessed; absence/pending/withheld/exempt/invalid/unsubmitted are excluded from achievement statistics.',
+    achievement_definition: 'Valid assessed marks from published and unpublished exams. Recorded zero is assessed. Absence, pending, withheld, exempt, invalid and unsubmitted entries are excluded from achievement statistics.',
     participation_definition: 'Valid assessed / scheduled students excluding explicit exemptions. Entry completion counts assessed, absent, medical absence, exempt and withheld entries, published or unpublished.',
     quartiles: 'R-7 linear interpolation: index (n−1)p',
     standard_deviation: 'Population (divide by n)',
@@ -395,7 +396,7 @@ export function buildSnapshot({
     exclusions: counts,
     eligibility_confirmed: policy.eligibility_confirmed === true || students.length > 0 && students.every(s => policy.class_policies?.[s.subjects[0]?.class_id]?.eligibility_confirmed === true),
     comparable_grade_groups: comparableGroups.length,
-    limitations: ['Elective eligibility must be confirmed before overall totals/ranks are available.', 'Historical teacher assignments, verification records and competency mappings are not inferred.', 'Grading uses current school configuration; historical policy equivalence is not established.', ...(comparableGroups.length > 1 ? ['School mean combines configured single-exam results across grade contexts; grade-level extremes and rankings are not combined.'] : []), ...(list.some(s => s.date_source !== 'paper') ? ['Some cohorts use the exam start date because a paper date is missing.'] : [])]
+    limitations: ['Elective eligibility must be confirmed before overall totals/ranks are available.', 'Historical teacher assignments, verification records and competency mappings are not inferred.', 'Grading uses current school configuration; historical policy equivalence is not established.', ...(comparableGroups.length > 1 ? ['School mean combines configured single-exam results across grade contexts; grade-level extremes and rankings are not combined.'] : []), ...(list.some(s => s.date_source === 'exam') ? ['Some cohorts use the exam start date because a paper date is missing.'] : [])]
   };
   return {
     exam,
@@ -441,12 +442,9 @@ export function insightsFor(snapshot, comparisons = []) {
   });
   if (summary.participation.percentage != null && summary.participation.percentage < policy.participation_attention) add('participation', 'attention', 'Review assessment participation', summary.participation);
   if (summary.entry_completion.percentage != null && summary.entry_completion.percentage < 100) add('entry-incomplete', 'attention', 'Marks entry is incomplete', summary.entry_completion);
-  if (!snapshot.exam.results_published) add('unpublished', 'information', 'Achievement is unavailable until results are published', {
-    publication: 'unpublished'
-  });
   for (const s of snapshot.subjects) {
-    const failures = s.records.filter(r => r.published && r.passed === false);
-    const assessed = s.records.filter(r => r.published && r.state === 'assessed');
+    const failures = s.records.filter(r => r.passed === false);
+    const assessed = s.records.filter(r => r.state === 'assessed');
     const frequencies = new Map();
     for (const record of assessed) frequencies.set(record.score, (frequencies.get(record.score) || 0) + 1);
     const most = [...frequencies.entries()].sort((a, b) => b[1] - a[1])[0];

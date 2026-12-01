@@ -1,5 +1,9 @@
+import { profilePhotos } from './profilePhotoService.js';
+import { avatarProvider } from './avatarObjectStore.js';
 import PgBoss from 'pg-boss';
 import { drainTransportOutboxBatches } from './transportOutboxService.js';
+import {registerCurriculumJobs} from './curriculum/outboxWorker.js';
+import {registerFluencyRetention} from './fluency/retention.js';
 import sql from '../db.js';
 import config from '../config/env.js';
 import logger from '../utils/logger.js';
@@ -11,26 +15,47 @@ import { reconcileSafeguardingAttendance } from './transportSafeguardingService.
 import { runNightlyFineLateFeeScan, LATE_FEE_SCAN_JOB } from './fineLateFeeEngine.js';
 import { runAdmissionSlaScan, ADMISSION_SLA_JOB_NAME } from './admissionSlaJobService.js';
 import { purgeExpiredDiaryPhotos } from './smartDiary/photoHistory.js';
+import { registerLeaveSubmissionJobs } from './leaveSubmissionJobService.js';
+import { enabledReleaseModules, scheduledLeaveNotificationsEnabled } from '../config/compatibilityRelease.js';
+import { withRetry } from '../utils/retry.js';
 
 export const TRANSPORT_MAINTENANCE_JOB = 'transport-nightly-maintenance';
 export const DAILY_DIARY_DIGEST_JOB = 'daily-diary-digest';
 export const DIARY_PHOTO_PURGE_JOB = 'diary-photo-history-purge';
 let boss;
+let optionalBoss;
+let startPromise;
+let stopping = false;
 let scheduledJobsReady = false;
+let optionalJobsState = 'starting';
 
 export const isTransportJobsReady = () => !config.transportJobs.enabled || scheduledJobsReady;
 export const isFeeRecoveryJobsReady = () => !config.feeRecoveryJobs.enabled || scheduledJobsReady;
 export const isDiaryDigestJobsReady = () => !config.diaryDigestJobs.enabled || scheduledJobsReady;
 
-export async function startTransportJobs() {
-  if ((!config.transportJobs.enabled && !config.diaryDigestJobs.enabled && !config.feeRecoveryJobs.enabled) || boss) return;
-  boss = new PgBoss({
+function optionalJobs() {
+  const modules = enabledReleaseModules();
+  return {
+    avatar_jobs: avatarProvider() === 'r2',
+    leave_submission_jobs: scheduledLeaveNotificationsEnabled(),
+    curriculum_jobs: modules.has('curriculum_v2')
+      && ['NEXMAXX_OUTBOX_ENABLED', 'NEXMAXX_ASSET_RECOVERY_ENABLED', 'NEXMAXX_QUESTION_BANK_ENABLED'].some(key => process.env[key] === 'true'),
+    fluency_jobs: modules.has('fluency_improver'),
+  };
+}
+
+export function getOptionalJobStatus() {
+  return Object.fromEntries(Object.entries(optionalJobs()).map(([key, enabled]) => [key, enabled ? optionalJobsState : 'disabled']));
+}
+
+function createBoss(max) {
+  const worker = new PgBoss({
     connectionString: config.transportJobs.databaseUrl,
     schema: 'pgboss',
     application_name: 'schoolims-pgboss',
     // Small pool: the Supabase session pooler has limited slots and scheduled
     // jobs need only a couple of connections.
-    max: 3,
+    max,
     // TCP keepalive so a connection the pooler/NAT silently drops is detected and
     // recycled promptly, instead of surfacing minutes later as read ETIMEDOUT on
     // pg-boss's idle long-poll workers.
@@ -40,12 +65,67 @@ export async function startTransportJobs() {
   });
   // Log a concise summary — pg errors carry the whole pg client object, which
   // otherwise floods the logs with thousands of lines per transient blip.
-  boss.on('error', (error) => logger.error(
+  worker.on('error', (error) => logger.error(
     { code: error?.code, message: error?.message, queue: error?.queue },
     'pg-boss scheduled worker error',
   ));
-  await boss.start();
+  return worker;
+}
 
+async function startWorker(max, register) {
+  return withRetry(async () => {
+    if (stopping) return undefined;
+    const worker = createBoss(max);
+    try {
+      await worker.start();
+      await register(worker);
+      return worker;
+    } catch (error) {
+      await worker.stop({ graceful: false, timeout: 5000 }).catch(cleanupError => {
+        logger.warn({ code: cleanupError.code }, 'Failed to stop partially initialized scheduled worker');
+      });
+      throw error;
+    }
+  }, { retries: 2, delayMs: 1000 });
+}
+
+async function registerOptionalJobs(boss, jobs) {
+  if (jobs.leave_submission_jobs) await registerLeaveSubmissionJobs(boss);
+  if (jobs.curriculum_jobs) await registerCurriculumJobs(boss,sql,logger);
+  if (jobs.fluency_jobs) await registerFluencyRetention(boss,sql);
+  if (jobs.avatar_jobs) {
+    await boss.work('avatar-object-cleanup', async () => {
+      const result = await profilePhotos.cleanup();
+      if (result.removed || result.failed) logger.info(result, 'Avatar cleanup completed');
+    });
+    await boss.schedule('avatar-object-cleanup', '* * * * *', {}, { singletonKey: 'avatar-cleanup', retryLimit: 3, retryDelay: 30 });
+  }
+}
+
+export function startTransportJobs() {
+  if (startPromise) return startPromise;
+  if (scheduledJobsReady || stopping) return Promise.resolve();
+  startPromise = (async () => {
+    if (config.transportJobs.enabled || config.diaryDigestJobs.enabled || config.feeRecoveryJobs.enabled) {
+      boss = await startWorker(3, registerCoreJobs);
+    }
+    if (stopping) return;
+    scheduledJobsReady = true;
+    const jobs = optionalJobs();
+    if (Object.values(jobs).some(Boolean)) {
+      try {
+        optionalBoss = await startWorker(1, worker => registerOptionalJobs(worker, jobs));
+        if (optionalBoss) optionalJobsState = 'ready';
+      } catch (error) {
+        optionalJobsState = 'degraded';
+        logger.error({ code: error.code }, 'Optional scheduled workers failed to start');
+      }
+    }
+  })().finally(() => { startPromise = undefined; });
+  return startPromise;
+}
+
+async function registerCoreJobs(boss) {
   if (config.transportJobs.enabled) {
     await boss.work('transport-outbox-drain', async () => {
       await drainTransportOutboxBatches();
@@ -247,12 +327,19 @@ export async function startTransportJobs() {
     logger.info({ cron: '15 2 * * *' }, 'pg-boss diary photo history purge scheduled');
   }
 
-  scheduledJobsReady = true;
 }
 
 export async function stopTransportJobs() {
-  const active = boss;
-  boss = undefined;
-  scheduledJobsReady = false;
-  if (active) await active.stop({ graceful: true, timeout: 5000 });
+  stopping = true;
+  try {
+    await startPromise?.catch(() => {});
+    const active = [boss, optionalBoss].filter(Boolean);
+    await Promise.all(active.map(worker => worker.stop({ graceful: true, timeout: 5000 })));
+  } finally {
+    boss = undefined;
+    optionalBoss = undefined;
+    scheduledJobsReady = false;
+    optionalJobsState = 'starting';
+    stopping = false;
+  }
 }

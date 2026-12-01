@@ -1,0 +1,41 @@
+# SchoolIMS compatibility release
+
+## Release evidence
+
+- GitHub backend source at the audit was `4b32217dfa256f23153fd87bd333f801b10307d8`. The deployed revision and its image digest still require verification.
+- [Route contracts](route-contracts.json) records the nine GitHub school sources and local frontend. It includes declared app versions and channels, static frontend calls, handler references, and request and response details visible in source. The Play Console release inventory, live schema state, and device replays are pending.
+- Capture the current traffic map, image digest for each revision serving traffic, deployed environment flag values, and migration history. Keep secret values and student data out of release records.
+- Record every active Android package and versionCode on each supported Play track, its Expo update channel, and the version the test device actually installed. Compare the device's calls with the contract inventory and resolve every reachable unmatched path before promotion.
+
+Use the Cloud Run control plane to capture configuration before a deployment.
+
+```sh
+gcloud run services describe simsbackend --region=asia-south1 \
+  --format='json(status.traffic,status.latestReadyRevisionName)'
+gcloud run revisions describe "$PREVIOUS_REVISION" --region=asia-south1 \
+  --format='value(status.imageDigest)'
+```
+
+## Staging and schema
+
+1. Build the reviewed candidate and provision an isolated staging snapshot with test accounts, masked data, isolated delivery adapters, and no production notification destinations. Keep the current production image available for side-by-side tests.
+2. Run `node scripts/migrate_release.js --compatibility-release` with the staging direct database connection. The compatibility migration installs the leave trigger and constraint together. An existing record with mixed-day leave in production blocks release verification.
+3. Use `SCHOOLIMS_ENABLED_MODULES` to select staging modules. Add an active override in `school_feature_overrides` for the verified test school and the same key. Fluency also uses the existing student toggle. Copilot requires the compiled bundle and `SIC_ENABLED=true`. Rerun the release check with the same module settings after applying the feature schema.
+4. Compare baseline and candidate API operations on the migrated snapshot. Test old leave creates and edits, explicit morning and afternoon sessions, payroll totals, repeat attendance verification and assessment submission, unchanged fees and receipts, and cross-school and portal-role denials. Route the former image to the same migrated snapshot and repeat the old writes.
+5. Run the Android smoke matrix across active Play builds and the local build. Use approved test-device or test-tenant routing to direct the unchanged Play binary to the tagged candidate through its configured API origin. Record both the installed build and the revision handling its requests. Keep promotion blocked if this routing or the necessary test accounts are unavailable.
+
+## Candidate deployment
+
+1. Take and verify a backup. Confirm the stage checks and rollback rehearsal passed. Confirm the live storage configuration is the expected Supabase configuration.
+2. Apply the reviewed forward compatibility migration to production while the previous revision is serving. Run the read-only schema check with `NODE_ENV=production` and the candidate flags. Record the migration evidence without storing credentials.
+3. Submit the reviewed commit to the Cloud Build trigger. It builds the commit-tagged image, checks the schema, and creates a tagged Cloud Run revision with zero production traffic. Record the resolved image digest and require a healthy `/api/v1/readyz` on that revision.
+4. Verify login and refresh, portal switching, attendance and history, fee collection, transport start and finish, diary and photos, results, leave, and push deep links on test accounts. Verify the success envelope, school identifier, and saved state. Confirm all new production module switches are off.
+
+## Traffic and rollback
+
+- Route 5% for 30 minutes, 25% for 60 minutes, and 100% with 24 hours of observation. Compare metrics by revision for successful requests, unexpected 401/403/404 and 5xx responses, duplicate writes, and scheduled job lag. Use test traffic before promotion if real traffic is too sparse for comparison.
+- Restore the recorded traffic map immediately for a confirmed critical-flow or tenant-isolation failure, incorrect financial result, duplicate write, or candidate 5xx rate more than one percentage point above the previous revision for five minutes.
+- Restore traffic using the previously recorded revision percentages. Leave the compatible database expansion in place. Verify the previous revision's readiness and repeat its half-day write test. Keep mixed-day leave disabled and retain the current storage paths and immediate leave notifications.
+- Enable subsequent workflows individually after the 24-hour observation window. Apply and verify their stage-tested schemas before adding the matching environment module and school grant. Keep the experimental learning demo disabled outside disposable local fixture environments.
+
+[Cloud Run rollout and rollback reference](https://docs.cloud.google.com/run/docs/rollouts-rollbacks-traffic-migration)

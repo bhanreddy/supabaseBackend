@@ -1,5 +1,7 @@
 import { supabaseAdmin } from '../db.js';
 import { MAX_GALLERY_IMAGE_BYTES } from './websiteGalleryImage.js';
+import { imageStorage } from '../services/images/imageStorageService.js';
+import { imageProvider } from '../services/images/imagePolicy.js';
 
 export const SCHOOL_WEBSITE_BUCKET = 'school-website-assets';
 
@@ -31,25 +33,14 @@ export function websiteGalleryObjectPath(schoolId, imageId) {
 }
 
 export async function uploadWebsiteGalleryImage(schoolId, imageId, jpegBuffer) {
-  await ensureSchoolWebsiteBucket();
+  if (imageProvider() !== 'r2') await ensureSchoolWebsiteBucket();
   const storagePath = websiteGalleryObjectPath(schoolId, imageId);
-  const { error } = await supabaseAdmin.storage
-    .from(SCHOOL_WEBSITE_BUCKET)
-    .upload(storagePath, jpegBuffer, {
-      contentType: 'image/jpeg',
-      cacheControl: '31536000',
-      upsert: false,
-    });
-  if (error) throw error;
-
-  const { data } = supabaseAdmin.storage.from(SCHOOL_WEBSITE_BUCKET).getPublicUrl(storagePath);
-  if (!data?.publicUrl) throw new Error('Failed to resolve gallery image URL');
-  return { imageUrl: data.publicUrl, storagePath };
+  const uploaded = await imageStorage.upload({ bucket: SCHOOL_WEBSITE_BUCKET, path: storagePath, schoolId,
+    bytes: jpegBuffer, mimeType: 'image/jpeg', cacheControl: '31536000' });
+  return { imageUrl: uploaded.url, storagePath };
 }
 
 export async function removeWebsiteGalleryImage(storagePath) {
   if (!storagePath) return;
-  await ensureSchoolWebsiteBucket();
-  const { error } = await supabaseAdmin.storage.from(SCHOOL_WEBSITE_BUCKET).remove([storagePath]);
-  if (error && !/not found/i.test(error.message || '')) throw error;
+  return imageStorage.remove({ bucket: SCHOOL_WEBSITE_BUCKET, paths: [storagePath], schoolId: storagePath.split('/')[0] });
 }

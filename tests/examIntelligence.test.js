@@ -73,7 +73,7 @@ test('independent population statistics and R7 quartiles', () => {
   assert.equal(statistics([0, 20, 80, 100]).q1, 15);
   assert.equal(statistics([]).mean, null);
 });
-test('achievement excludes invalid/absent/unpublished, retains ties and actual pass rules', () => {
+test('achievement includes valid unpublished marks and excludes invalid, absent and withheld entries', () => {
   const s = make([row('a', 0), row('b', 50), row('c', 100), row('d', 100), row('e', null, {
     is_absent: true
   }), row('f', 150), row('g', 0, {
@@ -87,15 +87,21 @@ test('achievement excludes invalid/absent/unpublished, retains ties and actual p
   assert.equal(s.summary.participation.numerator, 4);
   assert.equal(s.summary.invalid_records, 1);
   assert.equal(insightsFor(s).find(i => i.rule_id === 'data-quality').evidence.count, 1);
-  const unpublished = make([row('a', 90)], {
+  const unpublished = make([row('a', 90), row('b', 0), row('c', 95, { analytics_result_state: 'withheld' })], {
     exam: {
       ...exam,
       results_published: false
     }
   });
-  assert.equal(unpublished.subjects[0].statistics.n, 0);
-  assert.equal(unpublished.students[0].percentage, null);
-  assert.equal(unpublished.summary.participation.numerator, 1);
+  assert.equal(unpublished.provenance.publication, 'unpublished');
+  assert.equal(unpublished.subjects[0].statistics.n, 2);
+  assert.equal(unpublished.subjects[0].statistics.mean, 45);
+  assert.equal(unpublished.subjects[0].pass.percentage, 50);
+  assert.equal(unpublished.students[0].percentage, 90);
+  assert.equal(unpublished.students[1].percentage, 0);
+  assert.deepEqual(unpublished.students[1].support_subjects, ['math']);
+  assert.equal(unpublished.students[2].percentage, null);
+  assert.equal(unpublished.summary.participation.numerator, 2);
 });
 test('single-exam totals use maxima weights, explicit school weights and completeness', () => {
   const rows = [row('a', 25, {

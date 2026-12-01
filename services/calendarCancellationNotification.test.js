@@ -28,6 +28,7 @@ async function db(strings, ...values) {
     return [{ id: `inbox-${values[4]}`, user_id: values[4] }];
   }
   if (query.includes('FROM user_devices ud')) {
+    if (state.onTokenLookup) state.onTokenLookup();
     return recipients.map((recipient) => ({ ...recipient, fcm_token: `token-${recipient.user_id}` }));
   }
   throw new Error(`Unexpected query: ${query}`);
@@ -59,7 +60,7 @@ mock.module('../utils/logger.js', {
 });
 
 const { notifyEventCancelled } = await import('./calendarNotificationService.js');
-const { sendNotificationToUsers } = await import('./notificationService.js');
+const { sendNotificationToUsers, sendNotificationToUsersWithReport } = await import('./notificationService.js');
 
 beforeEach(() => {
   state.messages = [];
@@ -67,6 +68,20 @@ beforeEach(() => {
   state.errors = [];
   state.settingKeys = [];
   state.hasAudience = true;
+  state.onTokenLookup = null;
+});
+
+test('scheduled leave delivery does not start FCM sends if token lookup runs past the slot', async (t) => {
+  let time = Date.parse('2026-11-20T02:30:59Z');
+  const dispatchDeadline = time + 1_000;
+  t.mock.method(Date, 'now', () => time);
+  state.onTokenLookup = () => { time = dispatchDeadline; };
+  const report = await sendNotificationToUsersWithReport(recipients.map(({ user_id }) => user_id), 'LEAVE_SUBMITTED', {
+    message: 'New leave request submitted.',
+  }, { recipientSchoolId: schoolId, requireInbox: true, dispatchDeadline });
+  assert.deepEqual(state.messages, []);
+  assert.equal(report.failureCount, recipients.length);
+  assert.ok(report.tokenResults.every(({ errorCode }) => errorCode === 'dispatch_window_closed'));
 });
 
 for (const eventType of ['SCHOOL_EVENT', 'EXAM', 'TEST']) {

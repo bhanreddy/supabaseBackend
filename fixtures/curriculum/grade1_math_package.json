@@ -1,0 +1,345 @@
+{
+  "schema_version": "1.0.0",
+  "package_key": "math-grade1-foundational",
+  "package_version": "1.0.0",
+  "school_id": 1,
+  "curriculum": {
+    "code": "CUR-MATH-G1-ILLUSTRATIVE",
+    "name": "Grade 1 Mathematics (Foundational Numeracy) - Illustrative Reference",
+    "description": "Illustrative sample curriculum demonstrating structured units, outcomes, activities, and source citations.",
+    "academic_year": "2026 - 27",
+    "board_or_framework": "NCERT",
+    "grade": "1",
+    "subject": "Mathematics",
+    "default_language": "en",
+    "intended_release_version": "1.0.0"
+  },
+  "entities": {
+    "nodes": [
+      {
+        "external_key": "UNIT-NUM-01",
+        "type": "unit",
+        "parent_key": null,
+        "sequence": 1,
+        "title": "Numbers 1 to 9 and Concept of Zero",
+        "description": "Foundational quantity sense, numeral recognition, and early cardinality.",
+        "estimated_periods": 20,
+        "metadata": {
+          "domain_area": "Foundational Numeracy",
+          "illustrative": true
+        },
+        "source_citation": {
+          "source_key": "NCF-FS-2022-MATH",
+          "source_title": "National Curriculum Framework for Foundational Stage",
+          "publisher_or_author": "NCERT",
+          "locator": "Section 4.2.1, p. 112",
+          "retrieval_date": "2026-01-15",
+          "provenance_type": "illustrative"
+        }
+      },
+      {
+        "external_key": "CH-COUNT-01",
+        "type": "chapter",
+        "parent_key": "UNIT-NUM-01",
+        "sequence": 1,
+        "title": "Counting and 1-to-1 Correspondence",
+        "description": "Concrete counting with objects, fingers, and tactile aids.",
+        "estimated_periods": 10,
+        "source_citation": {
+          "source_key": "NCF-FS-2022-MATH",
+          "source_title": "National Curriculum Framework for Foundational Stage",
+          "locator": "Section 4.2.2, p. 114",
+          "provenance_type": "illustrative"
+        }
+      },
+      {
+        "external_key": "LES-OBJ-01",
+        "type": "lesson",
+        "parent_key": "CH-COUNT-01",
+        "sequence": 1,
+        "title": "One-to-One Object Correspondence",
+        "description": "Pairing real items one by one to determine equal quantities.",
+        "estimated_periods": 2,
+        "source_citation": {
+          "source_key": "NCF-FS-2022-MATH",
+          "source_title": "National Curriculum Framework for Foundational Stage",
+          "locator": "Activity 4.1, p. 116",
+          "provenance_type": "illustrative"
+        }
+      },
+      {
+        "external_key": "LES-DIGIT-02",
+        "type": "lesson",
+        "parent_key": "CH-COUNT-01",
+        "sequence": 2,
+        "title": "Recognizing Digits 1 to 5",
+        "description": "Associating physical counts with written numerical symbols 1 through 5.",
+        "estimated_periods": 2,
+        "source_citation": {
+          "source_key": "NCF-FS-2022-MATH",
+          "source_title": "National Curriculum Framework for Foundational Stage",
+          "locator": "Activity 4.3, p. 118",
+          "provenance_type": "illustrative"
+        }
+      },
+      {
+        "external_key": "CH-ORD-02",
+        "type": "chapter",
+        "parent_key": "UNIT-NUM-01",
+        "sequence": 2,
+        "title": "Number Ordering & Concept of Zero",
+        "description": "Ascending order, predecessor/successor, and introducing zero as absence of quantity.",
+        "estimated_periods": 10,
+        "source_citation": {
+          "source_key": "NCF-FS-2022-MATH",
+          "source_title": "National Curriculum Framework for Foundational Stage",
+          "locator": "Section 4.2.3, p. 120",
+          "provenance_type": "illustrative"
+        }
+      },
+      {
+        "external_key": "LES-ORD-01",
+        "type": "lesson",
+        "parent_key": "CH-ORD-02",
+        "sequence": 1,
+        "title": "Ascending Sequence 1 through 9",
+        "description": "Arranging quantities and numerals in increasing progression.",
+        "estimated_periods": 2
+      },
+      {
+        "external_key": "LES-ZERO-02",
+        "type": "lesson",
+        "parent_key": "CH-ORD-02",
+        "sequence": 2,
+        "title": "Discovering Zero",
+        "description": "Exploring zero as the empty set through hands-on stories and vanishing counters.",
+        "estimated_periods": 2,
+        "source_citation": {
+          "source_key": "NCF-FS-2022-MATH",
+          "source_title": "National Curriculum Framework for Foundational Stage",
+          "locator": "Section 4.2.4, p. 122",
+          "provenance_type": "illustrative"
+        }
+      }
+    ],
+    "competencies": [
+      {
+        "external_key": "COMP-NUM-COUNT",
+        "code": "C-NUM-01",
+        "name": "Foundational Counting & Cardinality",
+        "category": "Foundational Numeracy",
+        "description": "Understands numbers as indicators of quantity and counts reliably up to 20.",
+        "status": "active",
+        "source_citation": {
+          "source_key": "NCF-FS-2022-MATH",
+          "source_title": "National Curriculum Framework for Foundational Stage",
+          "locator": "Learning Goal C-1.1, p. 98",
+          "provenance_type": "illustrative"
+        }
+      },
+      {
+        "external_key": "COMP-NUM-SYMBOL",
+        "code": "C-NUM-02",
+        "name": "Numeral Recognition and Representation",
+        "category": "Foundational Numeracy",
+        "description": "Connects numeral symbols with physical representations and verbal names.",
+        "status": "active"
+      }
+    ],
+    "learning_outcomes": [
+      {
+        "external_key": "LO-CORR-01",
+        "node_key": "LES-OBJ-01",
+        "competency_key": "COMP-NUM-COUNT",
+        "code": "LO-M1-01",
+        "statement": "Counts physical collections of up to 5 objects using one-to-one correspondence.",
+        "domain": "application",
+        "bloom_level": "apply",
+        "expected_mastery_percentage": 85.0,
+        "measurable": true,
+        "sequence": 1,
+        "source_citation": {
+          "source_key": "NCF-FS-2022-MATH",
+          "source_title": "National Curriculum Framework for Foundational Stage",
+          "locator": "Outcome M1.1, p. 115",
+          "provenance_type": "illustrative"
+        }
+      },
+      {
+        "external_key": "LO-RECOG-02",
+        "node_key": "LES-DIGIT-02",
+        "competency_key": "COMP-NUM-SYMBOL",
+        "code": "LO-M1-02",
+        "statement": "Identifies and reads written numerals from 1 to 5 with accuracy.",
+        "domain": "knowledge",
+        "bloom_level": "remember",
+        "expected_mastery_percentage": 90.0,
+        "measurable": true,
+        "sequence": 2
+      },
+      {
+        "external_key": "LO-ZERO-03",
+        "node_key": "LES-ZERO-02",
+        "competency_key": "COMP-NUM-COUNT",
+        "code": "LO-M1-03",
+        "statement": "Explains that zero denotes none or an empty set using real items.",
+        "domain": "understanding",
+        "bloom_level": "understand",
+        "expected_mastery_percentage": 80.0,
+        "measurable": true,
+        "sequence": 3
+      }
+    ],
+    "lesson_plans": [
+      {
+        "external_key": "LP-OBJ-01",
+        "lesson_key": "LES-OBJ-01",
+        "title": "Hands-on Counting with Wooden Beads",
+        "duration_minutes": 40,
+        "teaching_mode": "activity",
+        "introduction": "Display a bowl with 4 wooden beads. Ask students to show on fingers how many beads they see.",
+        "activities": [
+          {
+            "title": "Bead Pairing Station",
+            "duration_minutes": 15,
+            "description": "Students in pairs take turns picking beads and placing them one-by-one onto a counting mat.",
+            "activity_type": "group",
+            "resources_needed": ["Counting Mats", "Wooden Beads"]
+          },
+          {
+            "title": "Chant and Hop Counting",
+            "duration_minutes": 10,
+            "description": "Hop once for each bead touched on the mat while counting aloud.",
+            "activity_type": "whole_class",
+            "resources_needed": ["Floor Mat"]
+          }
+        ],
+        "teacher_notes": "Watch for students who skip objects when counting quickly. Guide their fingers gently.",
+        "outcome_keys": ["LO-CORR-01"],
+        "source_citation": {
+          "source_key": "NCF-FS-2022-MATH",
+          "source_title": "National Curriculum Framework for Foundational Stage",
+          "locator": "Pedagogical Guide, p. 117",
+          "provenance_type": "illustrative"
+        }
+      },
+      {
+        "external_key": "LP-ZERO-02",
+        "lesson_key": "LES-ZERO-02",
+        "title": "The Disappearing Birds: Discovering Zero",
+        "duration_minutes": 45,
+        "teaching_mode": "classroom",
+        "introduction": "Tell the story of 3 birds sitting in a tree who fly away one by one.",
+        "activities": [
+          {
+            "title": "Tree Branch Simulation",
+            "duration_minutes": 20,
+            "description": "Students act as birds flying away from the branch until none remain.",
+            "activity_type": "whole_class",
+            "resources_needed": ["Cardboard Branch Props"]
+          }
+        ],
+        "teacher_notes": "Reinforce that zero is a number that answers the question 'how many are left?'.",
+        "outcome_keys": ["LO-ZERO-03"]
+      }
+    ],
+    "assessments": [
+      {
+        "external_key": "ASSESS-M1-F01",
+        "node_key": "CH-COUNT-01",
+        "title": "Formative Counting Check 1",
+        "type": "formative",
+        "delivery_mode": "offline",
+        "total_marks": 5.0,
+        "passing_marks": 3.0,
+        "instructions": "Administer individually or in small groups. Record student verbal responses.",
+        "outcome_keys": ["LO-CORR-01", "LO-RECOG-02"],
+        "questions": [
+          {
+            "question": "Place 4 counters in the circle. Count them out loud one by one.",
+            "type": "observation",
+            "marks": 2.0,
+            "difficulty": "easy",
+            "sequence": 1,
+            "outcome_keys": ["LO-CORR-01"]
+          },
+          {
+            "question": "Look at these cards (1, 2, 3, 4, 5). Point to the card that shows numeral 3.",
+            "type": "mcq",
+            "options": ["1", "2", "3", "4", "5"],
+            "correct_answer": "3",
+            "marks": 3.0,
+            "difficulty": "medium",
+            "sequence": 2,
+            "outcome_keys": ["LO-RECOG-02"]
+          }
+        ],
+        "source_citation": {
+          "source_key": "NCF-FS-2022-MATH",
+          "source_title": "National Curriculum Framework for Foundational Stage",
+          "locator": "Assessment Rubric 4.A, p. 125",
+          "provenance_type": "illustrative"
+        }
+      }
+    ],
+    "resources": [
+      {
+        "external_key": "RES-M1-FLASHCARDS",
+        "title": "Printable Numerals 1 to 9 & Zero Flashcards",
+        "description": "High-contrast printable cards showing dots and numerals for tactile practice.",
+        "resource_type": "pdf",
+        "storage_provider": "external",
+        "external_url": "https://curriculum-assets.example.edu/grade1/math/flashcards.pdf",
+        "mime_type": "application/pdf",
+        "size_bytes": 1048576,
+        "checksum": "a1b2c3d4e5f678901234567890abcdef1234567890abcdef1234567890abcdef",
+        "attachments": [
+          {
+            "entity_type": "lesson",
+            "entity_key": "LES-DIGIT-02",
+            "purpose": "student_material",
+            "sequence": 1
+          },
+          {
+            "entity_type": "assessment",
+            "entity_key": "ASSESS-M1-F01",
+            "purpose": "reference",
+            "sequence": 2
+          }
+        ],
+        "source_citation": {
+          "source_key": "NCF-FS-2022-MATH",
+          "source_title": "National Curriculum Framework for Foundational Stage",
+          "locator": "Appendix A: Resource Kits, p. 140",
+          "provenance_type": "illustrative"
+        }
+      }
+    ]
+  },
+  "provenance": [
+    {
+      "source_key": "NCF-FS-2022-MATH",
+      "source_title": "National Curriculum Framework for Foundational Stage",
+      "publisher_or_author": "National Council of Educational Research and Training (NCERT)",
+      "url_or_identifier": "https://ncert.nic.in/pdf/ncfe/NCF_FS_2022.pdf",
+      "locator": "Chapter 4: Curricular Goals for Mathematics, pp. 95-145",
+      "retrieval_date": "2026-01-15",
+      "checksum": "d41d8cd98f00b204e9800998ecf8427e",
+      "excerpt_or_note": "Foundational stage educational progression and learning goals for early numeracy. Note: Package is an illustrative reference implementation.",
+      "provenance_type": "illustrative"
+    }
+  ],
+  "review_metadata": {
+    "reviewer_name": "Academic Research Review Panel",
+    "reviewer_role": "Primary Curriculum Specialist",
+    "reviewed_at": "2026-09-20T10:00:00Z",
+    "review_notes": "Reviewed and validated for developmental alignment, mathematical sequencing, and citation accuracy.",
+    "checklist": [
+      "NCF-FS-aligned",
+      "no_conflicting_external_keys",
+      "acyclic_hierarchy",
+      "labeled_illustrative"
+    ],
+    "declared_approval": false
+  }
+}

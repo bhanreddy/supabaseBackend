@@ -1,0 +1,209 @@
+{
+  "version": "fluency-1.0.0",
+  "maxWords": 3000,
+  "maxSpoken": 6000,
+  "band": 96,
+  "costs": {
+    "exact": 0,
+    "near": 0.35,
+    "substitution": 1,
+    "deletion": 1,
+    "insertion": 0.8
+  },
+  "variants": {
+    "colour": "color",
+    "favourite": "favorite",
+    "centre": "center"
+  },
+  "expansions": {
+    "can't": [
+      "can",
+      "not"
+    ],
+    "cannot": [
+      "can",
+      "not"
+    ],
+    "won't": [
+      "will",
+      "not"
+    ],
+    "i'm": [
+      "i",
+      "am"
+    ],
+    "it's": [
+      "it",
+      "is"
+    ],
+    "don't": [
+      "do",
+      "not"
+    ]
+  },
+  "fillers": [
+    "um",
+    "uh",
+    "erm"
+  ],
+  "confidenceFloor": 0.65,
+  "inputEvidence": {
+    "maximumClippedFraction": 0.02
+  },
+  "live": {
+    "forward": 12,
+    "repetition": 6,
+    "recovery": 48,
+    "stableRevisions": 2
+  },
+  "grades": {
+    "NURSERY": {
+      "weights": [
+        0.7,
+        0,
+        0.3,
+        0
+      ],
+      "pace": null,
+      "page": [
+        8,
+        15
+      ],
+      "minimumUnits": 5
+    },
+    "LKG": {
+      "weights": [
+        0.7,
+        0,
+        0.3,
+        0
+      ],
+      "pace": null,
+      "page": [
+        8,
+        15
+      ],
+      "minimumUnits": 5
+    },
+    "UKG": {
+      "weights": [
+        0.7,
+        0,
+        0.3,
+        0
+      ],
+      "pace": null,
+      "page": [
+        8,
+        15
+      ],
+      "minimumUnits": 5
+    },
+    "C1": {
+      "weights": [
+        0.6,
+        0.15,
+        0.15,
+        0.1
+      ],
+      "pace": [
+        30,
+        50
+      ],
+      "page": [
+        20,
+        30
+      ],
+      "minimumUnits": 15
+    },
+    "C2": {
+      "weights": [
+        0.35,
+        0.25,
+        0.25,
+        0.15
+      ],
+      "pace": [
+        50,
+        70
+      ],
+      "page": [
+        30,
+        45
+      ],
+      "minimumUnits": 20
+    },
+    "C3": {
+      "weights": [
+        0.35,
+        0.25,
+        0.25,
+        0.15
+      ],
+      "pace": [
+        70,
+        90
+      ],
+      "page": [
+        45,
+        70
+      ],
+      "minimumUnits": 25
+    },
+    "C4": {
+      "weights": [
+        0.35,
+        0.25,
+        0.25,
+        0.15
+      ],
+      "pace": [
+        85,
+        105
+      ],
+      "page": [
+        45,
+        70
+      ],
+      "minimumUnits": 25
+    },
+    "C5": {
+      "weights": [
+        0.35,
+        0.25,
+        0.25,
+        0.15
+      ],
+      "pace": [
+        95,
+        115
+      ],
+      "page": [
+        45,
+        70
+      ],
+      "minimumUnits": 25
+    }
+  },
+  "minimumCompletion": 0.8,
+  "minimumTalkTokens": 10,
+  "mattrWindow": 25,
+  "pause": {
+    "phraseGraceMs": 500,
+    "clauseGraceMs": 900,
+    "sentenceGraceMs": 1500,
+    "clauseMinimumMs": 150,
+    "sentenceMinimumMs": 250,
+    "penaltyMs": 2000
+  },
+  "talk": {
+    "weights": [
+      0.5,
+      0.3,
+      0.2
+    ],
+    "fillerPenalty": 2,
+    "repetitionPenalty": 2
+  },
+  "rounding": 2
+}

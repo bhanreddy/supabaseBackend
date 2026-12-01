@@ -35,6 +35,11 @@ for (const name of ['server.js', 'db.js', 'package.json', 'package-lock.json', '
   });
 }
 
+// Compile against the local development install before installing Linux runtime packages.
+const compiler = spawnSync('npm', ['run', 'build:sic'], { cwd: root, stdio: 'inherit' });
+if (compiler.status !== 0) process.exit(compiler.status || 1);
+await cp(path.join(root, 'dist/intelligenceCompiler'), path.join(build, 'dist/intelligenceCompiler'), { recursive: true });
+
 // Install Linux x64 native assets rather than copying macOS node_modules.
 // bcrypt ships its native binaries; sharp's platform packages are optional deps.
 const install = spawnSync('npm', ['ci', '--omit=dev', '--ignore-scripts', '--os=linux', '--cpu=x64', '--libc=glibc', '--no-audit', '--no-fund'], { cwd: build, stdio: 'inherit' });

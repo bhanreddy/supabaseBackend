@@ -1,4 +1,5 @@
 import sql from '../db.js';
+import CurriculumAnalyticsEventService from './analytics/curriculumAnalyticsEventService.js';
 
 /**
  * Service for Detecting & Managing Academic Risks
@@ -114,6 +115,35 @@ class AcademicRiskService {
             section_name: plan.section_name,
             subject_name: plan.subject_name
           });
+
+          // Instrument derived domain event: curriculum.plan_delayed (fired ONCE on state transition)
+          if (riskType === 'SYLLABUS_DELAY') {
+            try {
+              await CurriculumAnalyticsEventService.trackPlanDelayed({
+                schoolId: numericSchoolId,
+                academicPlanId: plan.plan_id,
+                classId: plan.class_id,
+                sectionId: plan.section_id,
+                subjectId: plan.subject_id,
+                teacherId: plan.teacher_id,
+                previousState: plan.health_status || 'ON_TRACK',
+                expectedProgress: Number(plan.expected_progress || 0),
+                actualProgress: Number(plan.actual_progress || 0),
+                variance: Number(plan.variance || 0),
+                projectedDelayDays: delayDays,
+                delayReason: reason,
+                calendarAdjustments: {
+                  evaluated_date: new Date().toISOString().slice(0, 10),
+                  teaching_velocity: currentVel,
+                  required_velocity: reqVel
+                },
+                correlationId: `plan_${plan.plan_id}`,
+                useOutbox: false
+              });
+            } catch (eventErr) {
+              console.error('[ANALYTICS NOTICE] Failed to record plan_delayed event:', eventErr.message);
+            }
+          }
         }
       } else {
         // If plan is now healthy, resolve any prior active risks automatically
@@ -123,6 +153,20 @@ class AcademicRiskService {
           WHERE academic_plan_id = ${plan.plan_id}
             AND school_id = ${numericSchoolId}
             AND status = 'ACTIVE'
+        `;
+
+        // Update pacing read model projection to recovered
+        await sql`
+          UPDATE public.curriculum_plan_pacing_status
+          SET current_status = 'RECOVERED',
+              is_delayed = false,
+              variance = ${plan.variance || 0.0},
+              projected_delay_days = ${delayDays || 0},
+              last_evaluated_at = now(),
+              updated_at = now()
+          WHERE academic_plan_id = ${plan.plan_id}
+            AND school_id = ${numericSchoolId}
+            AND is_delayed = true
         `;
       }
     }

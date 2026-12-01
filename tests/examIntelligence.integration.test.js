@@ -196,8 +196,81 @@ test('exam intelligence SQL, two-tenant API, publication and action lifecycle', 
       assert.equal(legacy.provenance.calculation_version, r.provenance.calculation_version);
       const tied = (await request(`/students?${query}&state=highest`)).body.data;
       assert.equal(tied.total, 2);
-      const draft = (await request(`/students?exam_id=${id(102)}`)).body.data;
-      assert.ok(draft.students.every(s => s.percentage === null && s.subjects.every(r => r.score === null)));
+      const draftQuery = `exam_id=${id(102)}&class_section_id=${id(51)}`;
+      const draftSummary = (await request(`/summary?${draftQuery}&baseline_exam_id=${id(101)}`)).body.data;
+      assert.equal(draftSummary.provenance.publication, 'unpublished');
+      assert.equal(draftSummary.subjects[0].statistics.mean, r.subjects[0].statistics.mean);
+      assert.equal(draftSummary.comparisons[0].comparison.matched_n, 9);
+      const draft = (await request(`/students?${draftQuery}`)).body.data;
+      const zero = draft.students.find(s => s.student_id === id(1000));
+      assert.equal(zero.percentage, 0);
+      assert.equal(zero.subjects[0].score, 0);
+      assert.equal(zero.subjects[0].grade, 'Support');
+      assert.equal(zero.subjects[0].published, false);
+      assert.equal(draft.students.find(s => s.student_id === id(1006)).subjects[0].score, null);
+      const profile = (await request(`/student?${draftQuery}&student_id=${id(1001)}`)).body.data;
+      assert.equal(profile.subjects[0].score, 50);
+      assert.equal(profile.subjects[0].history.at(-1).percentage, 100);
+      const peers = (await request(`/student-comparison?${draftQuery}&student_id=${id(1001)}&peer_id=${id(1000)}`)).body.data;
+      assert.equal(peers.subjects[0].difference_pp, 100);
+      const draftExport = (await request(`/export?${draftQuery}&student_id=${id(1001)}&include_students=true`)).body.data;
+      assert.match(draftExport.csv, /"Mathematics","assessed","50","50","100"/);
+      assert.equal((await request(`/students?${draftQuery}`, { headers: { 'x-test-role': 'teacher' } })).status, 403);
+      assert.equal((await request(`/summary?${draftQuery}`, {}, 2)).status, 404);
+
+      await db.begin(async tx => {
+        await tx`INSERT INTO subjects VALUES(${id(68)},1,'Science',NULL)`;
+        await tx`INSERT INTO exam_subjects(id,school_id,exam_id,class_id,subject_id,max_marks,passing_marks,exam_date)
+          VALUES(${id(118)},1,${id(102)},${id(31)},${id(68)},50,20,'2025-11-01')`;
+        const result = await service.report(1, { exam_id: id(102), class_section_id: id(51) }, tx);
+        const selected = service.publicReport(result);
+        const empty = selected.subjects.find(s => s.subject_id === id(68));
+        assert.equal(empty.statistics.n, 0);
+        assert.equal(empty.statistics.mean, null);
+        assert.equal(empty.eligible_n, 0);
+        assert.equal(selected.summary.entry_completion.denominator, draftSummary.summary.entry_completion.denominator);
+        const science = await service.report(1, { exam_id: id(102), subject_id: id(68) }, tx);
+        assert.equal(service.studentRows(science).total, 0);
+        await tx`DELETE FROM exam_subjects WHERE id=${id(118)}`;
+        await tx`DELETE FROM subjects WHERE id=${id(68)}`;
+      });
+    });
+    await t.test('subject student lists match the remaining entries for each metric', async () => {
+      const filters = { exam_id: id(102), class_section_id: id(51), subject_id: id(61) };
+      const query = new URLSearchParams(filters);
+      const failed = await request(`/students?${query}&state=support`);
+      const nonparticipants = await request(`/students?${query}&state=nonparticipating&limit=2`);
+      assert.equal(failed.status, 200);
+      assert.deepEqual(failed.body.data.students.map(s => s.student_id), [id(1000)]);
+      assert.equal(failed.body.data.students[0].subjects[0].score, 0);
+      assert.equal(failed.body.data.students[0].subjects[0].matches_filter, true);
+      assert.equal(nonparticipants.status, 200);
+      assert.equal(nonparticipants.body.data.total, 3);
+      assert.equal(nonparticipants.body.data.students.length, 2);
+
+      // Add distinct non-assessed states to the unpublished paper without changing the fixture afterwards.
+      await db.begin(async tx => {
+        await tx`UPDATE marks SET analytics_result_state='medical_absence'
+          WHERE exam_subject_id=${id(112)} AND student_enrollment_id=${id(4007)}`;
+        await tx`UPDATE marks SET analytics_result_state='invalid'
+          WHERE exam_subject_id=${id(112)} AND student_enrollment_id=${id(4008)}`;
+        const [entry] = await tx`DELETE FROM marks WHERE exam_subject_id=${id(112)} AND student_enrollment_id=${id(4009)}
+          RETURNING school_id, exam_subject_id, student_enrollment_id, marks_obtained`;
+        const result = await service.report(1, filters, tx);
+        const [subject] = service.publicReport(result).subjects;
+        const withoutResults = service.studentRows(result, { state: 'nonparticipating' });
+        assert.equal(withoutResults.total, subject.participation.denominator - subject.participation.numerator);
+        assert.deepEqual(withoutResults.students.flatMap(s => s.subjects.map(r => r.state)).sort(),
+          ['absent', 'invalid', 'medical_absence', 'pending', 'unsubmitted', 'withheld']);
+        assert.ok(withoutResults.students.every(s => s.subjects.every(r => r.matches_filter)));
+        const missing = service.studentRows(result, { state: 'incomplete_entry' });
+        assert.equal(missing.total, subject.entry_completion.denominator - subject.entry_completion.numerator);
+        assert.deepEqual(missing.students.map(s => s.subjects[0].state).sort(), ['invalid', 'pending', 'unsubmitted']);
+        assert.equal(service.studentRows(result, { state: 'support' }).total, subject.pass.denominator - subject.pass.numerator);
+        await tx`INSERT INTO marks ${tx(entry)}`;
+        await tx`UPDATE marks SET analytics_result_state=NULL
+          WHERE exam_subject_id=${id(112)} AND student_enrollment_id IN (${id(4007)},${id(4008)})`;
+      });
     });
     await t.test('policy changes invalidate next snapshot, saved ownership and export tenant safety', async () => {
       const saved = await request('/views', {
@@ -294,7 +367,6 @@ test('exam intelligence SQL, two-tenant API, publication and action lifecycle', 
           note: 'Foreign'
         })
       }, 2)).status, 404);
-      await db`UPDATE exams SET results_published=true WHERE id=${id(102)}`;
       assert.equal((await request(`/actions/${action}`, {
         method: 'PATCH',
         body: JSON.stringify({
@@ -361,12 +433,16 @@ test('exam intelligence SQL, two-tenant API, publication and action lifecycle', 
       const priorRevision = (await request(`/summary?${query}`)).body.data.provenance.source_revision;
       await assert.rejects(db`UPDATE marks SET marks_obtained=70 WHERE school_id=1 AND exam_subject_id=${id(111)} AND student_enrollment_id=${id(4000)}`, /Published results are locked/);
       await db`UPDATE exams SET results_published=false WHERE id=${id(101)}`;
-      assert.equal((await request(`/summary?${query}`)).body.data.subjects[0].statistics.n, 0);
+      assert.equal((await request(`/summary?${query}`)).body.data.subjects[0].statistics.n, 9);
       await db`UPDATE marks SET marks_obtained=70 WHERE school_id=1 AND exam_subject_id=${id(111)} AND student_enrollment_id=${id(4000)}`;
-      await db`UPDATE exams SET results_published=true WHERE id=${id(101)}`;
       const revised = (await request(`/summary?${query}`)).body.data;
       assert.equal(revised.subjects[0].statistics.minimum, 60);
       assert.notEqual(revised.provenance.source_revision, priorRevision);
+      const draftHistory = (await request(`/trends?exam_id=${id(102)}&class_section_id=${id(51)}`)).body.data;
+      assert.equal(draftHistory.points.find(point => point.exam.id === id(101)).exam.results_published, false);
+      const draftProfile = (await request(`/student?exam_id=${id(102)}&student_id=${id(1000)}`)).body.data;
+      assert.equal(draftProfile.subjects[0].history.find(point => point.exam_id === id(101)).percentage, 70);
+      await db`UPDATE exams SET results_published=true WHERE id=${id(101)}`;
     });
     await t.test('representative local school workload is bounded and measured', async () => {
       // 40 classes × 30 learners × 8 subjects = 9,600 scheduled published results.

@@ -1,7 +1,11 @@
+import { parseImageDeliveryUrl } from '../services/images/imagePolicy.js';
+
 export const DIARY_ATTACHMENTS_BUCKET = 'diary-attachments';
 
 /** Accept only this project's uploaded image paths when a client publishes a diary. */
 export function isSchoolDiaryImageUrl(url, schoolId, supabaseUrl) {
+  const r2 = parseImageDeliveryUrl(url, DIARY_ATTACHMENTS_BUCKET, schoolId);
+  if (r2) return /^(?:[1-9]\d*)\/(?:photos|class-diary)\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.(?:jpg|jpeg|png|webp)$/i.test(r2.path);
   if (typeof url !== 'string' || !schoolId || !supabaseUrl) return false;
   try {
     const parsed = new URL(url);
@@ -21,6 +25,8 @@ export function isSchoolDiaryImageUrl(url, schoolId, supabaseUrl) {
 }
 
 export function diaryStoragePathFromUrl(url, bucket = DIARY_ATTACHMENTS_BUCKET) {
+  const r2 = parseImageDeliveryUrl(url, bucket);
+  if (r2) return r2.path;
   const text = String(url || '');
   const marker = `/object/public/${bucket}/`;
   const idx = text.indexOf(marker);

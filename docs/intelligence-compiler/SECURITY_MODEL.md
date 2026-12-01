@@ -1,0 +1,12 @@
+# Security model
+
+The existing `identifyUser` middleware validates the Supabase token and supplies a server-owned user identity. The existing tenant middleware supplies the verified school. SIC rejects delegation and mismatched or unresolved active portal contexts. It performs a fresh database lookup with tenant equality on the user, role assignment, role, permission assignment and permission rows. Deleted grants and non-active users are excluded. Principal access requires the registered module grants. Admins retain the application management role behavior.
+
+The Expo legacy `school_id` hint is accepted for compatibility and discarded. The route has no client-defined actor, operation or SQL fields. PostgreSQL binds all external values. The sole use of `tx.unsafe` is the existing postgres.js adapter for static, registered SQL text with separate parameters. No user tokens become query fragments. Class and section results are restricted to a school and academic-year window. Attendance joins use explicit tenant predicates even when the pool can bypass RLS.
+
+Conversations use the verified `school_id` and `owner_id` for every action. Inaccessible and expired IDs share a 404. The table has forced RLS, with grants limited to the backend role. An owned conversation stores the last eligible canonical query, answer ID, optional rating, and timestamps. Student lookup identifiers and document search terms are excluded from storage. It holds no raw transcript, audio, student names, or returned answer. The app keeps at most eight visible turns in memory for the current account. Creation is capped at ten active sessions and serialized by owner. Queries on an owned session take a non-waiting row lock.
+
+The API uses private, no-store headers and a 30-per-minute per-instance limit keyed to the verified actor and school. The shared audit middleware excludes SIC request bodies and query parameters. SIC events log tenant, operation, locale, outcome and timing. They omit actor IDs, question text, lookup values and result payloads. Production hardening still requires live JWT and RLS verification and a deployment-level rate-limit review.
+
+
+Event document search enforces school, event relationship, current revision, deletion and access level before returning excerpts. The index table denies direct authenticated browser reads. Feedback writes only the latest answer rating for the verified owner and school. Normal SIC queries cannot mutate school records.

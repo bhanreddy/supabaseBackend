@@ -1,3 +1,5 @@
+import { isHalfDayOnDate } from './leaveDuration.js';
+import { getFirstAfternoonPeriodNumber } from './teacherAvailabilityService.js';
 import sql from '../db.js';
 import { resolveSchoolDay } from './workingDayResolver.js';
 import logger from '../utils/logger.js';
@@ -25,7 +27,7 @@ function enumerateDatesBetween(startDateStr, endDateStr) {
 /**
  * Handle approved staff leave: resolve affected periods and rank substitute candidates.
  */
-export async function handleStaffLeaveApproved({ schoolId, leaveId, applicantId, startDate, endDate }) {
+export async function handleStaffLeaveApproved({ schoolId, leaveId, applicantId, startDate, endDate, halfDay = false, halfDayDate = null, halfDayPeriod = null }) {
   if (!schoolId || !leaveId || !applicantId || !startDate || !endDate) {
     logger.warn({ schoolId, leaveId, applicantId }, 'Missing required params for leave substitution handoff');
     return { success: false, reason: 'INVALID_PARAMS' };
@@ -49,6 +51,7 @@ export async function handleStaffLeaveApproved({ schoolId, leaveId, applicantId,
   const rule = await getSchoolAutomationRule(schoolId, RULE_KEYS.AUTOMATED_SUBSTITUTION);
   const autoAssign = Boolean(rule?.trigger_config?.auto_assign);
 
+  const firstAfternoonPeriod = await getFirstAfternoonPeriodNumber(sql, schoolId);
   const dates = enumerateDatesBetween(startDate, endDate);
   const affectedSlotsCreated = [];
 
@@ -93,6 +96,10 @@ export async function handleStaffLeaveApproved({ schoolId, leaveId, applicantId,
     `;
 
     for (const slot of slots) {
+      if (isHalfDayOnDate({ halfDay, halfDayDate, startDate }, date)) {
+        if (halfDayPeriod === 'morning' && slot.period_number >= firstAfternoonPeriod) continue;
+        if (halfDayPeriod === 'afternoon' && slot.period_number < firstAfternoonPeriod) continue;
+      }
       // Check if substitution record already exists for this slot + date
       const [existingCover] = await sql`
         SELECT id, is_auto_suggested
@@ -187,6 +194,10 @@ export async function handleStaffLeaveApproved({ schoolId, leaveId, applicantId,
               AND la.school_id = ${schoolId}
               AND la.status = 'approved'
               AND ${date}::date BETWEEN la.start_date AND la.end_date
+              AND (la.half_day = false OR ${date}::date <> la.half_day_date
+                   OR la.half_day_period = 'unspecified'
+                   OR (la.half_day_period = 'morning' AND ${slot.period_number} < ${firstAfternoonPeriod})
+                   OR (la.half_day_period = 'afternoon' AND ${slot.period_number} >= ${firstAfternoonPeriod}))
           ) AS is_on_leave
         FROM staff st
         JOIN persons p ON p.id = st.person_id

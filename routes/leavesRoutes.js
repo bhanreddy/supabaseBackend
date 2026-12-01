@@ -7,12 +7,15 @@ import { sendNotificationToUsers } from '../services/notificationService.js';
 import { translateFields } from '../services/geminiTranslator.js';
 import { emitSchoolEvent, AUTOMATION_EVENTS } from '../services/automationEventService.js';
 import { handleStaffLeaveCancelled } from '../services/leaveSubstitutionService.js';
+import { mixedDayLeaveEnabled, scheduledLeaveNotificationsEnabled } from '../config/compatibilityRelease.js';
 import {
   LEAVE_PAYROLL_TREATMENTS,
   attachLeavePayrollContext,
   defaultPayrollTreatment,
   findLockedPayrollForLeave,
 } from '../services/leavePayrollContextService.js';
+
+import { leaveDate, leaveTotalDays, validateLeaveDuration } from '../services/leaveDuration.js';
 
 const router = express.Router();
 
@@ -31,7 +34,7 @@ router.get('/', requirePermission('leaves.view'), asyncHandler(async (req, res) 
   if (isAdmin) {
     leaves = await sql`
       SELECT
-        la.id, la.leave_type, la.start_date, la.end_date, la.half_day, la.reason, la.reason_te, la.status,
+        la.id, la.leave_type, la.start_date, la.end_date, la.half_day, la.half_day_date, la.half_day_period, la.reason, la.reason_te, la.status,
         la.review_remarks, la.review_remarks_te, la.created_at, la.payroll_treatment,
         applicant.display_name as applicant_name,
         staff_member.id AS staff_id,
@@ -48,6 +51,7 @@ router.get('/', requirePermission('leaves.view'), asyncHandler(async (req, res) 
       LEFT JOIN users ru ON la.reviewed_by = ru.id
       LEFT JOIN persons reviewer ON ru.person_id = reviewer.id
       WHERE u.school_id = ${schoolId}
+        AND la.school_id = ${schoolId}
         ${status ? sql`AND la.status = ${status}` : sql``}
         ${leave_type ? sql`AND la.leave_type = ${leave_type}` : sql``}
         ${from_date ? sql`AND la.start_date >= ${from_date}` : sql``}
@@ -63,7 +67,7 @@ router.get('/', requirePermission('leaves.view'), asyncHandler(async (req, res) 
   } else {
     leaves = await sql`
       SELECT
-        la.id, la.leave_type, la.start_date, la.end_date, la.half_day, la.reason, la.reason_te, la.status,
+        la.id, la.leave_type, la.start_date, la.end_date, la.half_day, la.half_day_date, la.half_day_period, la.reason, la.reason_te, la.status,
         la.review_remarks, la.review_remarks_te, la.created_at, la.reviewed_at, la.payroll_treatment,
         reviewer.display_name as reviewed_by_name
       FROM leave_applications la
@@ -77,7 +81,8 @@ router.get('/', requirePermission('leaves.view'), asyncHandler(async (req, res) 
     `;
   }
 
-  const response = isAdmin ? await attachLeavePayrollContext(leaves, schoolId) : leaves;
+  const rows = leaves.map(leave => ({ ...leave, total_days: leaveTotalDays(leave) }));
+  const response = isAdmin ? await attachLeavePayrollContext(rows, schoolId) : rows;
   return sendSuccess(res, req.schoolId, response);
 }));
 
@@ -118,15 +123,15 @@ router.get('/:id', requirePermission('leaves.view'), asyncHandler(async (req, re
     return res.status(403).json({ error: 'Access denied' });
   }
 
-  return sendSuccess(res, req.schoolId, leave);
+  return sendSuccess(res, req.schoolId, { ...leave, total_days: leaveTotalDays(leave) });
 }));
 
 /**
  * POST /leaves — Apply for leave
  */
 router.post('/', requirePermission('leaves.apply'), asyncHandler(async (req, res) => {
-  const { leave_type, start_date, end_date, reason, half_day } = req.body;
-  const isHalfDay = half_day === true || half_day === 'true';
+  const { leave_type, start_date, end_date, reason } = req.body;
+
   const schoolId = req.schoolId;
 
   if (!leave_type || !start_date || !end_date || !reason) {
@@ -138,13 +143,14 @@ router.post('/', requirePermission('leaves.apply'), asyncHandler(async (req, res
     return res.status(400).json({ error: `leave_type must be one of: ${validTypes.join(', ')}` });
   }
 
-  if (isHalfDay && String(start_date).slice(0, 10) !== String(end_date).slice(0, 10)) {
-    return res.status(400).json({ error: 'Half-day leave must start and end on the same date' });
-  }
+  const duration = validateLeaveDuration(req.body, { allowMixedDays: mixedDayLeaveEnabled() });
+  if (duration.error) return res.status(400).json({ error: duration.error });
+  const details = duration.value;
 
   const overlapping = await sql`
     SELECT id FROM leave_applications
     WHERE applicant_id = ${req.user.internal_id}
+      AND school_id = ${schoolId}
       AND status IN ('pending', 'approved')
       AND daterange(start_date, end_date, '[]') && daterange(${start_date}::date, ${end_date}::date, '[]')
   `;
@@ -159,33 +165,40 @@ router.post('/', requirePermission('leaves.apply'), asyncHandler(async (req, res
     reason_te = te.reason || null;
   } catch (e) {}
 
+  const scheduled = scheduledLeaveNotificationsEnabled();
   const [leave] = await sql`
-    INSERT INTO leave_applications (school_id, applicant_id, leave_type, start_date, end_date, half_day, reason, reason_te)
-    VALUES (${schoolId}, ${req.user.internal_id}, ${leave_type}, ${start_date}, ${end_date}, ${isHalfDay}, ${reason}, ${reason_te})
-    RETURNING *
+    WITH submitted AS (
+      INSERT INTO leave_applications (school_id, applicant_id, leave_type, start_date, end_date, half_day, half_day_date, half_day_period, reason, reason_te)
+      VALUES (${schoolId}, ${req.user.internal_id}, ${leave_type}, ${start_date}, ${end_date}, ${details.half_day}, ${details.half_day_date}, ${details.half_day_period}, ${reason}, ${reason_te})
+      RETURNING *
+    )
+    ${scheduled ? sql`, queued AS (
+      INSERT INTO leave_submission_outbox (leave_id, school_id)
+      SELECT id, school_id FROM submitted
+    )` : sql``}
+    SELECT * FROM submitted
   `;
 
-  // Notify admins at this school
-  (async () => {
-    try {
-      const admins = await sql`
-        SELECT u.id
-        FROM users u
-        JOIN user_roles ur ON u.id = ur.user_id
-        JOIN roles r ON ur.role_id = r.id
-        WHERE r.code = 'admin'
-          AND u.account_status = 'active'
-          AND u.school_id = ${schoolId}
-      `;
-
-      if (admins.length > 0) {
-        const adminIds = [...new Set(admins.map((a) => a.id))];
-        await sendNotificationToUsers(adminIds, 'LEAVE_SUBMITTED', { message: 'New leave request submitted.' });
+  if (!scheduled) {
+    void (async () => {
+      try {
+        const admins = await sql`
+          SELECT DISTINCT u.id FROM users u
+          JOIN user_roles ur ON ur.user_id = u.id
+          JOIN roles r ON r.id = ur.role_id
+          WHERE u.school_id = ${schoolId} AND u.deleted_at IS NULL
+            AND u.account_status = 'active' AND r.code = 'admin'
+        `;
+        if (admins.length) {
+          await sendNotificationToUsers(admins.map(({ id }) => id), 'LEAVE_SUBMITTED', { message: 'New leave request submitted.' });
+        }
+      } catch (error) {
+        req.log?.warn({ code: error.code }, 'Immediate leave notification failed');
       }
-    } catch (err) {}
-  })();
+    })();
+  }
 
-  return sendSuccess(res, req.schoolId, { message: 'Leave application submitted', leave }, 201);
+  return sendSuccess(res, req.schoolId, { message: 'Leave application submitted', leave: { ...leave, total_days: leaveTotalDays(leave) } }, 201);
 }));
 
 /**
@@ -199,7 +212,7 @@ router.put('/:id', requireAuth, asyncHandler(async (req, res) => {
 
   // LV2: Fetch with school-scoped ownership
   const [existing] = await sql`
-    SELECT la.applicant_id, la.status, la.leave_type, la.start_date, la.end_date,
+    SELECT la.applicant_id, la.status, la.leave_type, la.start_date, la.end_date, la.half_day, la.half_day_date, la.half_day_period,
            staff_member.id AS staff_id
     FROM leave_applications la
     JOIN users u ON la.applicant_id = u.id
@@ -208,6 +221,7 @@ router.put('/:id', requireAuth, asyncHandler(async (req, res) => {
      AND staff_member.school_id = u.school_id
      AND staff_member.deleted_at IS NULL
     WHERE la.id = ${id}
+      AND la.school_id = ${schoolId}
       AND u.school_id = ${schoolId}
   `;
   if (!existing) return res.status(404).json({ error: 'Leave application not found' });
@@ -278,6 +292,9 @@ router.put('/:id', requireAuth, asyncHandler(async (req, res) => {
               applicantId: existing.applicant_id,
               startDate: updated.start_date,
               endDate: updated.end_date,
+              halfDay: updated.half_day,
+              halfDayDate: updated.half_day_date,
+              halfDayPeriod: updated.half_day_period,
             });
           } else if (status === 'rejected') {
             eventType = 'LEAVE_REJECTED';
@@ -304,7 +321,7 @@ router.put('/:id', requireAuth, asyncHandler(async (req, res) => {
 
     return sendSuccess(res, req.schoolId, {
       message: `Leave ${status}`,
-      leave: updated,
+      leave: { ...updated, total_days: leaveTotalDays(updated) },
       payroll_follow_up: lockedPayroll ? {
         required: true,
         code: 'SUPPLEMENTARY_PAYROLL_REQUIRED',
@@ -322,6 +339,26 @@ router.put('/:id', requireAuth, asyncHandler(async (req, res) => {
       return res.status(400).json({ error: 'Can only update pending leaves' });
     }
 
+    let details = existing;
+    if (['start_date', 'end_date', 'half_day', 'half_day_date', 'half_day_period'].some(key => req.body[key] !== undefined)) {
+      const duration = validateLeaveDuration({
+        start_date: leaveDate(existing.start_date),
+        end_date: leaveDate(existing.end_date),
+        half_day: existing.half_day,
+        ...req.body,
+      }, { allowMixedDays: mixedDayLeaveEnabled(), previous: existing });
+      if (duration.error) return res.status(400).json({ error: duration.error });
+      details = duration.value;
+      const conflicts = await sql`
+        SELECT id FROM leave_applications
+        WHERE school_id = ${schoolId} AND applicant_id = ${req.user.internal_id}
+          AND id <> ${id} AND status IN ('pending', 'approved')
+          AND daterange(start_date, end_date, '[]') && daterange(${details.start_date}::date, ${details.end_date}::date, '[]')
+        LIMIT 1
+      `;
+      if (conflicts.length) return res.status(400).json({ error: 'You have overlapping leave applications' });
+    }
+
     let sql_reason_te = sql`reason_te`;
     if (reason) {
       try {
@@ -337,6 +374,9 @@ router.put('/:id', requireAuth, asyncHandler(async (req, res) => {
         leave_type = COALESCE(${leave_type ?? null}, leave_type),
         start_date = COALESCE(${start_date ?? null}, start_date),
         end_date = COALESCE(${end_date ?? null}, end_date),
+        half_day = ${details.half_day},
+        half_day_date = ${details.half_day_date},
+        half_day_period = ${details.half_day_period},
         reason = COALESCE(${reason ?? null}, reason),
         reason_te = ${sql_reason_te}
       WHERE id = ${id} AND school_id = ${schoolId}
@@ -350,7 +390,7 @@ router.put('/:id', requireAuth, asyncHandler(async (req, res) => {
       });
     }
 
-    return sendSuccess(res, req.schoolId, { message: 'Leave updated', leave: updated });
+    return sendSuccess(res, req.schoolId, { message: 'Leave updated', leave: { ...updated, total_days: leaveTotalDays(updated) } });
   }
 
   return res.status(403).json({ error: 'Access denied' });
@@ -370,6 +410,7 @@ router.delete('/:id', requireAuth, asyncHandler(async (req, res) => {
     FROM leave_applications la
     JOIN users u ON la.applicant_id = u.id
     WHERE la.id = ${id}
+      AND la.school_id = ${schoolId}
       AND u.school_id = ${schoolId}
   `;
   if (!existing) return res.status(404).json({ error: 'Leave application not found' });

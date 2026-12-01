@@ -1,4 +1,4 @@
-import sql from '../db.js';
+import { isHalfDayOnDate } from './leaveDuration.js';
 
 const DAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
 
@@ -108,7 +108,7 @@ export async function getUnavailableTeachers(exec, { schoolId, date }) {
       la.id AS leave_id,
       la.status AS leave_status,
       la.start_date,
-      la.end_date,
+      la.end_date, la.half_day, la.half_day_date, la.half_day_period,
       st.id AS staff_id,
       st.staff_code,
       COALESCE(NULLIF(p.display_name, ''), p.first_name, st.staff_code) AS teacher_name
@@ -161,7 +161,8 @@ export async function getUnavailableTeachers(exec, { schoolId, date }) {
       source_label: 'Leave',
       leave_status: row.leave_status,
       attendance_status: null,
-      is_half_day: false,
+      is_half_day: isHalfDayOnDate(row, date),
+      half_day_period: isHalfDayOnDate(row, date) ? (row.half_day_period || 'unspecified') : null,
       affected_slots_count: 0,
     });
   }
@@ -175,6 +176,11 @@ export async function getUnavailableTeachers(exec, { schoolId, date }) {
       // Deduplicate: teacher identified via leave, attendance supplements
       existing.sources.push('attendance');
       existing.attendance_status = row.attendance_status;
+      // Union the unavailable sessions: a full absence, or opposite halves, needs full-day cover.
+      if (existing.is_half_day && (!isHalfDay || existing.half_day_period !== 'afternoon')) {
+        existing.is_half_day = false;
+        existing.half_day_period = null;
+      }
       existing.source_label = `Leave, ${attLabel}`;
     } else {
       unavailableMap.set(row.staff_id, {
@@ -186,6 +192,7 @@ export async function getUnavailableTeachers(exec, { schoolId, date }) {
         leave_status: null,
         attendance_status: row.attendance_status,
         is_half_day: isHalfDay,
+        half_day_period: isHalfDay ? 'afternoon' : null,
         affected_slots_count: 0,
       });
     }
@@ -291,8 +298,11 @@ export async function getSubstitutionBoardData(exec, { schoolId, date, scope = '
 
     if (unavailableEntry) {
       if (unavailableEntry.is_half_day) {
-        // Half-day attendance: only afternoon periods require cover
-        if (slot.period_number >= firstAfternoonPeriod) {
+        // Attendance-only half-days use the existing afternoon convention.
+        const affected = unavailableEntry.half_day_period === 'morning'
+          ? slot.period_number < firstAfternoonPeriod
+          : unavailableEntry.half_day_period === 'unspecified' || slot.period_number >= firstAfternoonPeriod;
+        if (affected) {
           isAffected = true;
           unavailabilitySources = unavailableEntry.sources;
           unavailabilityLabel = unavailableEntry.source_label;
@@ -369,7 +379,11 @@ export async function getSubstitutionBoardData(exec, { schoolId, date, scope = '
  */
 export function requiresManualSubstitutionReason(unavailableEntry, periodNumber, firstAfternoonPeriod) {
   if (!unavailableEntry) return true;
-  if (unavailableEntry.is_half_day && Number(periodNumber) < Number(firstAfternoonPeriod)) return true;
+  if (unavailableEntry.is_half_day) {
+    if (unavailableEntry.half_day_period === 'unspecified') return false;
+    const morning = Number(periodNumber) < Number(firstAfternoonPeriod);
+    return unavailableEntry.half_day_period === 'morning' ? !morning : morning;
+  }
   return false;
 }
 
@@ -457,6 +471,10 @@ export async function validateSubstituteAvailability(exec, {
           AND la.school_id = ${schoolId}
           AND la.status = 'approved'
           AND ${date}::date BETWEEN la.start_date AND la.end_date
+          AND (la.half_day = false OR ${date}::date <> la.half_day_date
+               OR la.half_day_period = 'unspecified'
+               OR (la.half_day_period = 'morning' AND ${slot.period_number} < ${firstAfternoonPeriod})
+               OR (la.half_day_period = 'afternoon' AND ${slot.period_number} >= ${firstAfternoonPeriod}))
       ) AS is_on_leave,
 
       -- 4. Attendance absent

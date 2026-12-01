@@ -1,4 +1,5 @@
-import { supabaseAdmin } from '../db.js';
+import { imageStorage } from '../services/images/imageStorageService.js';
+import { imageProvider } from '../services/images/imagePolicy.js';
 import {
   ensureSchoolWebsiteBucket,
   removeWebsiteGalleryImage,
@@ -14,19 +15,10 @@ export function schoolHeroSlideObjectPath(schoolId, imageId) {
 }
 
 export async function uploadSchoolPortalImage(storagePath, jpegBuffer) {
-  await ensureSchoolWebsiteBucket();
-  const { error } = await supabaseAdmin.storage
-    .from(SCHOOL_WEBSITE_BUCKET)
-    .upload(storagePath, jpegBuffer, {
-      contentType: 'image/jpeg',
-      cacheControl: '31536000',
-      upsert: false,
-    });
-  if (error) throw error;
-
-  const { data } = supabaseAdmin.storage.from(SCHOOL_WEBSITE_BUCKET).getPublicUrl(storagePath);
-  if (!data?.publicUrl) throw new Error('Failed to resolve uploaded image URL');
-  return { imageUrl: data.publicUrl, storagePath };
+  if (imageProvider() !== 'r2') await ensureSchoolWebsiteBucket();
+  const uploaded = await imageStorage.upload({ bucket: SCHOOL_WEBSITE_BUCKET, path: storagePath,
+    schoolId: storagePath.split('/')[0], bytes: jpegBuffer, mimeType: 'image/jpeg', cacheControl: '31536000' });
+  return { imageUrl: uploaded.url, storagePath };
 }
 
 export async function removeSchoolPortalImage(storagePath) {

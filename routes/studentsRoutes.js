@@ -5,7 +5,7 @@ import { sendSuccess } from '../utils/apiResponse.js';
 import { singleAvatarUpload, handleAvatarMulterError } from '../middleware/avatarUpload.js';
 import { singleExcelUpload, handleMulterError as handleExcelMulterError } from '../middleware/excelUpload.js';
 import { AVATAR_BAND, normalizeAvatar } from '../utils/avatarImage.js';
-import { uploadAvatar, removeAvatar } from '../utils/avatarStorage.js';
+import { profilePhotos } from '../services/profilePhotoService.js';
 import {
   assertSchoolEmailAvailable,
   createSchoolScopedAuthUser,
@@ -1207,21 +1207,10 @@ router.post(
       if (size > AVATAR_BAND.maxBytes || buffer.length > AVATAR_BAND.maxBytes) {
         throw new Error('Student photo compression exceeded the 100 KB storage limit');
       }
-      const photoUrl = await uploadAvatar(req.schoolId, student.person_id, buffer);
-      const [updated] = await sql`
-        UPDATE persons
-        SET photo_url = ${photoUrl}, updated_at = now()
-        WHERE id = ${student.person_id}
-          AND school_id = ${req.schoolId}
-        RETURNING photo_url
-      `;
-      if (!updated) {
-        return res.status(404).json({ error: 'Student profile not found' });
-      }
-
+      const photoUrl = await profilePhotos.replace(req.schoolId, student.person_id, buffer);
       return sendSuccess(res, req.schoolId, {
         message: 'Student profile picture updated',
-        photo_url: updated.photo_url,
+        photo_url: photoUrl,
         photo_size_bytes: buffer.length,
       });
     } catch (error) {
@@ -1229,7 +1218,7 @@ router.post(
         return res.status(400).json({ error: 'The uploaded file is not a valid image.' });
       }
       console.error('[POST /students/:id/photo] Error:', error?.message || error);
-      return res.status(500).json({ error: 'Failed to update student profile picture' });
+      return res.status(error.statusCode || 500).json({ error: error.statusCode ? error.message : 'Failed to update student profile picture' });
     }
   },
 );
@@ -1254,25 +1243,14 @@ router.delete(
         return res.status(404).json({ error: 'Student not found' });
       }
 
-      const [updated] = await sql`
-        UPDATE persons
-        SET photo_url = NULL, updated_at = now()
-        WHERE id = ${student.person_id}
-          AND school_id = ${req.schoolId}
-        RETURNING id
-      `;
-      if (!updated) {
-        return res.status(404).json({ error: 'Student profile not found' });
-      }
-
-      await removeAvatar(req.schoolId, student.person_id).catch(() => {});
+      await profilePhotos.remove(req.schoolId, student.person_id);
       return sendSuccess(res, req.schoolId, {
         message: 'Student profile picture removed',
         photo_url: null,
       });
     } catch (error) {
       console.error('[DELETE /students/:id/photo] Error:', error?.message || error);
-      return res.status(500).json({ error: 'Failed to remove student profile picture' });
+      return res.status(error.statusCode || 500).json({ error: error.statusCode ? error.message : 'Failed to remove student profile picture' });
     }
   },
 );

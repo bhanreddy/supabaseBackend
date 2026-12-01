@@ -1,6 +1,7 @@
 import sql from '../db.js';
 import { formatYMD, getWeekdayName } from './workingDayResolver.js';
 import AcademicAnalyticsService from './academicAnalyticsService.js';
+import CurriculumAnalyticsEventService from './analytics/curriculumAnalyticsEventService.js';
 
 /**
  * Service for Teacher Daily Execution ("Academic Today")
@@ -389,6 +390,25 @@ class AcademicProgressService {
         planId,
         dbClient: tx
       });
+
+      // 4. Instrument analytics event: curriculum.lesson_opened
+      try {
+        await CurriculumAnalyticsEventService.trackLessonOpened({
+          schoolId: numericSchoolId,
+          lessonId: planItemId,
+          chapterId: item.chapter_id || null,
+          subjectId: plan.subject_id || null,
+          classId: plan.class_id || null,
+          actorId: teacherId || null,
+          actorRole: 'teacher',
+          actorType: 'teacher',
+          entrySource: source || 'ACADEMIC_APP',
+          tx,
+          useOutbox: false
+        });
+      } catch (analyticsErr) {
+        console.error('[ANALYTICS NOTICE] Failed to record lesson_opened for teacher execution:', analyticsErr.message);
+      }
 
       return event;
     });

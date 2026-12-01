@@ -1,0 +1,32 @@
+name: NEX MAXX local hardening gates
+on:
+  pull_request:
+  push:
+    branches: [main, master]
+permissions:
+  contents: read
+concurrency:
+  group: nexmaxx-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  focused-regressions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      NODE_ENV: test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run test:nexmaxx
+      - run: npm audit --audit-level=high
+      - name: Syntax and ordered migration registry
+        run: node scripts/nexmaxx/verifyRepository.js
+      - name: Install backup worker from lockfile
+        working-directory: jobs/backup
+        run: npm ci --ignore-scripts
+      - name: Backup worker syntax
+        run: node --check jobs/backup/src/index.js

@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { runRestoreValidation, validateRestoredDatabase } from '../jobs/backup/src/restoreValidator.js';
 import { resolveEncryptionKey } from '../jobs/backup/src/config.js';
+import { assertRestoreTarget } from '../jobs/backup/src/restoreTargetGuard.js';
 
 function parseArgs() {
   const args = process.argv.slice(2);
@@ -27,7 +28,7 @@ function parseArgs() {
 async function main() {
   const { targetDb, archive, key: rawKey, validateOnly } = parseArgs();
 
-  const targetDatabaseUrl = targetDb || process.env.RESTORE_TEST_DATABASE_URL || process.env.DATABASE_URL;
+  const targetDatabaseUrl = targetDb || process.env.RESTORE_TEST_DATABASE_URL;
   if (!targetDatabaseUrl) {
     console.error('❌ Error: --target-db or RESTORE_TEST_DATABASE_URL is required.');
     console.error('Example: node scripts/restore_test.js --target-db="postgresql://localhost:5432/schoolims_restore_test" --archive="/tmp/schoolims-db.dump.enc"');
@@ -35,7 +36,7 @@ async function main() {
   }
 
   // Safety check: ensure target DB is not production
-  if (/simsapi|prod|production/i.test(targetDatabaseUrl) && !process.env.ALLOW_PRODUCTION_RESTORE) {
+  if (/simsapi|prod|production/i.test(new URL(targetDatabaseUrl).hostname)) {
     console.error('🚨 FATAL SAFETY VIOLATION: Refusing to restore to a database URL containing "prod" or "production".');
     console.error('Restore validation MUST only target dedicated temporary or isolated staging databases.');
     process.exit(1);
@@ -64,6 +65,9 @@ async function main() {
     console.error(`❌ Archive file not found: ${archive}`);
     process.exit(1);
   }
+
+  assertRestoreTarget(process.env.DATABASE_URL_DIRECT || process.env.DATABASE_URL,targetDatabaseUrl,
+    process.env.RESTORE_TARGET_DISPOSABLE==='true');
 
   const encryptionKey = resolveEncryptionKey(rawKey || process.env.BACKUP_ENCRYPTION_KEY);
 

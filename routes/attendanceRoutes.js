@@ -1,3 +1,4 @@
+import { selfAttendanceAccess } from '../middleware/selfAttendance.js';
 import express from 'express';
 import sql from '../db.js';
 import { requirePermission, requireAuth } from '../middleware/auth.js';
@@ -1115,11 +1116,15 @@ router.get('/staff', requirePermission('attendance.view'), asyncHandler(async (r
             s.id as staff_id, s.staff_code, s.person_id,
             p.display_name as staff_name, p.photo_url,
             sd.name as designation,
-            sa.id as attendance_id, sa.attendance_date, sa.status, sa.marked_at
+            sa.id as attendance_id, sa.attendance_date, sa.status, sa.marked_at,
+            sa.check_in_time, sa.check_out_time, sa.verification_source,
+            sa.is_verified, sa.is_finalized
         FROM staff s
-        JOIN persons p ON s.person_id = p.id
-        LEFT JOIN staff_designations sd ON s.designation_id = sd.id
+        JOIN persons p ON s.person_id = p.id AND p.school_id = s.school_id
+            AND p.deleted_at IS NULL
+        LEFT JOIN staff_designations sd ON s.designation_id = sd.id AND sd.school_id = s.school_id
         LEFT JOIN staff_attendance sa ON s.id = sa.staff_id 
+            AND sa.school_id = s.school_id
             AND sa.attendance_date = ${date}
             AND sa.deleted_at IS NULL
         WHERE s.deleted_at IS NULL
@@ -1190,25 +1195,41 @@ router.post('/staff', requirePermission('staff_attendance.manage'), asyncHandler
  * Get current staff member's attendance history
  * Query params: from_date, to_date
  */
-router.get('/staff/me', requireAuth, asyncHandler(async (req, res) => {
+const staffHistoryAccess = selfAttendanceAccess({ delegatedRead: true });
+const usesStaffHistoryPagination = req => req.query.limit !== undefined || req.query.before_date !== undefined;
+router.get('/staff/me', requireAuth,
+  (req, res, next) => usesStaffHistoryPagination(req) ? staffHistoryAccess(req, res, next) : next(),
+  asyncHandler(async (req, res) => {
   // 1. Identify staff based on person_id from auth token
-  const [staff] = await sql`SELECT id FROM staff WHERE person_id = ${req.user.person_id} AND school_id = ${req.schoolId}`;
+  const [staff] = await sql`SELECT id FROM staff WHERE person_id = ${req.user.person_id} AND school_id = ${req.schoolId} AND deleted_at IS NULL`;
   if (!staff) {
-    return res.status(404).json({ error: 'Staff profile not found' });
+    return res.status(404).json({ error: 'Ask an administrator to complete your staff profile.', code: 'STAFF_PROFILE_REQUIRED' });
   }
 
-  const { from_date, to_date } = req.query;
+  const { from_date, to_date, before_date } = req.query;
+  const validDate = value => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+    !Number.isNaN(new Date(`${value}T00:00:00Z`).getTime()) && new Date(`${value}T00:00:00Z`).toISOString().slice(0,10) === value;
+  const paginated = usesStaffHistoryPagination(req);
+  const limit = req.query.limit === undefined ? 100 : Number(req.query.limit);
+  if (paginated && ([from_date, to_date, before_date].some(value => value !== undefined && !validDate(value)) ||
+      !Number.isInteger(limit) || limit < 1 || limit > 100 || (from_date && to_date && from_date > to_date))) {
+    return res.status(400).json({ error: 'Use valid dates and a limit between 1 and 100.', code: 'INVALID_HISTORY_QUERY' });
+  }
 
   // 2. Fetch history
   const history = await sql`
     SELECT 
       sa.id, sa.attendance_date, sa.status, sa.marked_at
+      ${paginated ? sql`, sa.check_in_time, sa.check_out_time, sa.is_verified` : sql``}
     FROM staff_attendance sa
     WHERE sa.staff_id = ${staff.id}
+      AND sa.school_id = ${req.schoolId}
       AND sa.deleted_at IS NULL
       ${from_date ? sql`AND sa.attendance_date >= ${from_date}` : sql``}
       ${to_date ? sql`AND sa.attendance_date <= ${to_date}` : sql``}
+    ${before_date ? sql`AND sa.attendance_date < ${before_date}` : sql``}
     ORDER BY sa.attendance_date DESC
+    ${paginated ? sql`LIMIT ${limit}` : sql``}
   `;
 
   return sendSuccess(res, req.schoolId, history);

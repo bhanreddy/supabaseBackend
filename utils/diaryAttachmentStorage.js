@@ -1,6 +1,8 @@
 import { randomUUID } from 'crypto';
 import { supabaseAdmin } from '../db.js';
 import { DIARY_ATTACHMENTS_BUCKET } from './diaryStoragePath.js';
+import { imageStorage } from '../services/images/imageStorageService.js';
+import { imageProvider } from '../services/images/imagePolicy.js';
 
 export { DIARY_ATTACHMENTS_BUCKET };
 const MAX_STORED_BYTES = 8 * 1024 * 1024;
@@ -40,31 +42,27 @@ export async function uploadDiaryAttachment({ schoolId, buffer, mimeType, kind =
     throw new Error('Diary attachment exceeds the 8 MB storage limit');
   }
 
-  await ensureDiaryAttachmentsBucket();
+  if (imageProvider() !== 'r2' || !String(mimeType).startsWith('image/')) await ensureDiaryAttachmentsBucket();
   const id = randomUUID();
   const ext = extensionForMime(mimeType);
   const storagePath = diaryAttachmentPath(schoolId, kind, id, ext);
-  const { error } = await supabaseAdmin.storage
-    .from(DIARY_ATTACHMENTS_BUCKET)
-    .upload(storagePath, buffer, {
-      contentType: mimeType || 'application/octet-stream',
-      cacheControl: '31536000',
-      upsert: false,
-    });
-  if (error) throw error;
-
-  const { data } = supabaseAdmin.storage.from(DIARY_ATTACHMENTS_BUCKET).getPublicUrl(storagePath);
-  if (!data?.publicUrl) throw new Error('Failed to resolve diary attachment URL');
-  return { url: data.publicUrl, storagePath, id };
+  const uploaded = await imageStorage.upload({ bucket: DIARY_ATTACHMENTS_BUCKET, path: storagePath, schoolId,
+    bytes: buffer, mimeType: mimeType || 'application/octet-stream', cacheControl: '31536000' });
+  return { url: uploaded.url, storagePath, id };
 }
 
 export async function supabaseRemovePaths(paths) {
   const list = (paths || []).filter((item) => typeof item === 'string' && item.trim());
   if (list.length === 0) return { removed: 0 };
-  await ensureDiaryAttachmentsBucket();
-  const { error } = await supabaseAdmin.storage.from(DIARY_ATTACHMENTS_BUCKET).remove(list);
-  if (error) throw error;
-  return { removed: list.length };
+  const images = list.filter(path => /\.(?:jpe?g|png|webp|gif|avif|svg|heic|heif|bmp|tiff?|ico)$/i.test(path));
+  for (const path of images) await imageStorage.remove({ bucket: DIARY_ATTACHMENTS_BUCKET, paths: [path], schoolId: path.split('/')[0] });
+  const other = list.filter(path => !images.includes(path));
+  if (other.length) {
+    await ensureDiaryAttachmentsBucket();
+    const { error } = await supabaseAdmin.storage.from(DIARY_ATTACHMENTS_BUCKET).remove(other);
+    if (error) throw error;
+  }
+  return { removed: other.length, retained: images.length };
 }
 
 function extensionForMime(mimeType) {

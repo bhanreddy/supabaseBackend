@@ -306,6 +306,7 @@ async function sendBatch(tokens, {
   notificationId = '',
   customSound = true,
   expiresAt = null,
+  dispatchDeadline = null,
   messageId = null,
 }) {
   if (tokens.length === 0) return { success: 0, failure: 0, tokenResults: [] };
@@ -392,6 +393,9 @@ async function sendBatch(tokens, {
   };
 
   try {
+    if (dispatchDeadline !== null && Date.now() >= dispatchDeadline) {
+      return { success: 0, failure: tokens.length, tokenResults: buildTokenResults(tokens, null, 'dispatch_window_closed') };
+    }
     const response = await withFcmTimeout(admin.messaging().sendEachForMulticast(message));
     const invalidTokens = [];
     const retryTokens = [];
@@ -422,7 +426,7 @@ async function sendBatch(tokens, {
     // Bounded exponential retry. This stays off transport ingest paths and
     // stale/invalid tokens are removed after every attempt.
     if (retryTokens.length > 0) {
-      const retryRes = await retrySend(retryTokens, message);
+      const retryRes = await retrySend(retryTokens, message, dispatchDeadline);
       retrySuccess = retryRes.success;
       retryFailure = retryRes.failure;
 
@@ -521,6 +525,7 @@ async function createInboxEntries(userIds, type, params, deepLink, context = {})
       FROM users u
       WHERE u.id = ANY(${ids})
         AND u.deleted_at IS NULL
+        AND (${context.recipientSchoolId ?? null}::int IS NULL OR u.school_id = ${context.recipientSchoolId ?? null})
     `;
 
     // Bound concurrent inserts so a large broadcast does not spike the DB.
@@ -534,6 +539,9 @@ async function createInboxEntries(userIds, type, params, deepLink, context = {})
           rendered = NotificationTemplateService.render(type, params);
         }
 
+        if (context.dispatchDeadline != null && Date.now() >= context.dispatchDeadline) {
+          throw new Error('Notification dispatch window closed');
+        }
         const [row] = await sql`
           WITH event AS (
             INSERT INTO notification_events (
@@ -579,13 +587,14 @@ async function createInboxEntries(userIds, type, params, deepLink, context = {})
  * Retry helper with timeout and exponential backoff. It returns per-token
  * results so invalid tokens remain eligible for the same cleanup path.
  */
-async function retrySend(tokens, originalMessage) {
+async function retrySend(tokens, originalMessage, dispatchDeadline) {
   if (tokens.length === 0) return { success: 0, failure: 0, tokenResults: [] };
   let pending = tokens;
   let success = 0;
   let latest = new Map(tokens.map((token) => [token, { token, success: false, errorCode: 'dispatch_error' }]));
   for (let attempt = 1; attempt <= FCM_MAX_RETRIES && pending.length; attempt += 1) {
     await sleep(250 * (2 ** (attempt - 1)));
+    if (dispatchDeadline !== null && Date.now() >= dispatchDeadline) break;
     try {
       const response = await withFcmTimeout(admin.messaging().sendEachForMulticast({ ...originalMessage, tokens: pending }));
       const result = buildTokenResults(pending, response.responses);
@@ -653,7 +662,7 @@ async function fetchTokens(userIds) {
   }
 }
 
-async function fetchTokensWithUserId(userIds, { throwOnError = false } = {}) {
+async function fetchTokensWithUserId(userIds, { throwOnError = false, schoolId = null } = {}) {
   try {
     const devices = await sql`
       SELECT
@@ -664,6 +673,7 @@ async function fetchTokensWithUserId(userIds, { throwOnError = false } = {}) {
       WHERE ud.user_id = ANY(${userIds})
         AND ud.is_active = TRUE
         AND (ud.last_used_at IS NULL OR ud.last_used_at > now() - interval '60 days')
+        AND (${schoolId}::int IS NULL OR ud.school_id = ${schoolId})
     `;
     return devices;
   } catch (err) {
@@ -769,7 +779,7 @@ export async function sendNotificationToUsersWithReport(userIds = [], type, para
 
   // Tracked broadcasts must not misreport a database outage as "no app installed".
   const excludedTokenHashes = new Set(context.deliveredTokenHashes || []);
-  const userDevices = (await fetchTokensWithUserId(userIds, { throwOnError: true })).filter(device => !excludedTokenHashes.has(createHash('sha256').update(device.fcm_token).digest('hex')));
+  const userDevices = (await fetchTokensWithUserId(userIds, { throwOnError: true, schoolId: context.recipientSchoolId })).filter(device => !excludedTokenHashes.has(createHash('sha256').update(device.fcm_token).digest('hex')));
   const usersWithTokens = new Set(userDevices.map((d) => d.user_id));
   const noTokenUserIds = userIds.filter((id) => !usersWithTokens.has(id));
 
@@ -845,6 +855,7 @@ export async function sendNotificationToUsersWithReport(userIds = [], type, para
           notificationId: inboxIdsByUser.get(String(userId)) || '',
           customSound: true,
           expiresAt: context.expiresAt,
+          dispatchDeadline: context.dispatchDeadline,
           messageId: context.idempotencyKey
             ? createHash('sha256').update(`${context.idempotencyKey}:${userId}`).digest('hex') : null,
         }).then((batchRes) => ({ deviceChunk, batchRes }))

@@ -45,11 +45,15 @@ async function logAction(req, res, responseData, requestId) {
   const entity = pathParts[0] || 'system';
   const entityId = pathParts[1] || req.body?.id || null;
 
+  // SIC accepts natural-language questions that may contain student information.
+  const isCompilerPath = /^\/api\/v1\/intelligence\/(?:query|conversations|feedback)(?:[/?]|$)/i.test(req.originalUrl);
+  const isFluencyPath = /^\/api\/v1\/fluency(?:[/?]|$)/i.test(req.originalUrl);
+  const privatePayload = isCompilerPath || isFluencyPath;
   // Sanitize body (remove passwords)
   const details = {
     params: req.params,
-    query: req.query,
-    body: { ...req.body },
+    query: privatePayload ? undefined : req.query,
+    body: privatePayload ? {} : { ...req.body },
     statusCode: res.statusCode,
     ...(req.staffPortalAccess ? {
       staff_portal_access: {

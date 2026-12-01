@@ -6,6 +6,8 @@
  * entitlement resolution, plan gating, and access request workflows.
  */
 import sql from '../db.js';
+import { RELEASE_MODULES } from '../config/compatibilityRelease.js';
+import { getSchoolReleaseGrants } from '../middleware/schoolFeaturePolicy.js';
 
 export const FeatureAccessState = {
   ALLOWED: 'ALLOWED',
@@ -143,6 +145,13 @@ export async function resolveFeatureAccess({ schoolId, userId, role, featureKey 
     }
 
     // 4. Explicit User Override
+    if (RELEASE_MODULES.includes(featureKey)) {
+      const grants = schoolId && await getSchoolReleaseGrants(schoolId, [featureKey]);
+      if (!grants || !grants.has(featureKey)) {
+        return buildResolutionResponse({ allowed: false, state: FeatureAccessState.FEATURE_DISABLED, feature, role });
+      }
+    }
+
     if (userId && schoolId) {
       const [userOverride] = await sql`
         SELECT enabled, expires_at

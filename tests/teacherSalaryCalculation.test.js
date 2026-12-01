@@ -614,3 +614,21 @@ test('payroll actions follow prepare, approve, pay, and audit permissions', () =
   assert.equal(canReadPayroll(teacher), false);
   assert.equal(canReadPayroll(teacher, { isSelf: true }), true);
 });
+
+for (const [type, field] of [['sick', 'otherPaidLeave'], ['unpaid', 'unpaidLeave'], ['casual', 'clUsed']]) {
+  test(`three-date ${type} leave counts 2.5 days, with only one half-day`, () => {
+    const result = calculateMonth({ year: 2026, month: 6, leaves: [{
+      id: 'partial', type, status: 'approved', startDate: '2026-06-01', endDate: '2026-06-03',
+      halfDay: true, halfDayDate: '2026-06-02', halfDayPeriod: 'morning',
+    }] });
+    assert.equal(result.attendance[field], '2.5');
+    if (type === 'unpaid') assert.equal(result.netSalary, '27500.00');
+    if (type === 'casual') assert.equal(result.attendance.excessClDays, '1.5');
+    if (type === 'sick') assert.equal(result.totalDeductions, '0.00');
+  });
+}
+test('half-day payroll deductions apply only in the month containing the half-day date', () => {
+  const leave = { id: 'cross-month', type: 'unpaid', status: 'approved', startDate: '2026-06-30', endDate: '2026-07-01', halfDay: true, halfDayDate: '2026-07-01', halfDayPeriod: 'afternoon' };
+  assert.equal(calculateMonth({ year: 2026, month: 6, leaves: [leave] }).attendance.unpaidLeave, '1');
+  assert.equal(calculateMonth({ year: 2026, month: 7, leaves: [leave] }).attendance.unpaidLeave, '0.5');
+});

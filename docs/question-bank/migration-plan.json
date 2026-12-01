@@ -1,0 +1,15 @@
+{
+  "owner": "SchoolIMS-Backend",
+  "filename": "20261116_question_bank_bundle.sql",
+  "checksum": "a6eb6d1fae0c77a29dc7d9811b9725945444a00629f35b87e63290963d3063bc",
+  "prerequisites": [
+    "20260930_nexmaxx_resource_revisions.sql",
+    "20260925_v460_assessment_pipeline_core.sql",
+    "existing curriculum authoring migration registry"
+  ],
+  "environmentVariables": [
+    "QUESTION_BANK_MIGRATION_DATABASE_URL",
+    "NEXMAXX_ENVIRONMENT"
+  ],
+  "writes": false
+}

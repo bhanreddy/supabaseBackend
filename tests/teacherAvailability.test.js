@@ -646,4 +646,31 @@ describe('teacherAvailabilityService', () => {
     assert.ok(capturedValues.includes(42), 'schoolId 42 must be present in SQL parameters');
     assert.equal(capturedValues.includes(99), false);
   });
+  for (const session of ['morning', 'afternoon']) {
+    test(`${session} half-day leave needs cover only in that session`, async () => {
+      const exec = createMockDb({
+        leaves: [{ leave_id: 'partial', leave_status: 'approved', start_date: '2026-11-18', end_date: '2026-11-20',
+          half_day: true, half_day_date: '2026-11-19', half_day_period: session, staff_id: 'partial-staff', teacher_name: 'Employee' }],
+        scheduleContext: { academic_year_id: 'ay', timetable_mode: 'uniform' }, firstAfternoonPeriod: 4,
+        periods: [], slots: [2, 5].map(period => ({ slot_id: `p${period}`, period_number: period, regular_teacher_id: 'partial-staff' })),
+      });
+      const board = await getSubstitutionBoardData(exec, { schoolId: 1, date: '2026-11-19' });
+      assert.deepEqual(board.slots.map(slot => slot.period_number), [session === 'morning' ? 2 : 5]);
+      const fullDayBoard = await getSubstitutionBoardData(exec, { schoolId: 1, date: '2026-11-20' });
+      assert.equal(fullDayBoard.slots.length, 2);
+      const partial = { is_half_day: true, half_day_period: session };
+      assert.equal(requiresManualSubstitutionReason(partial, 2, 4), session !== 'morning');
+      assert.equal(requiresManualSubstitutionReason(partial, 5, 4), session === 'morning');
+    });
+  }
+
+  test('a full attendance absence still covers both sessions alongside morning-only leave', async () => {
+    const exec = createMockDb({
+      leaves: [{ leave_id: 'partial', leave_status: 'approved', start_date: '2026-11-19', end_date: '2026-11-19', half_day: true, half_day_date: '2026-11-19', half_day_period: 'morning', staff_id: 'partial-staff' }],
+      attendance: [{ attendance_status: 'absent', staff_id: 'partial-staff' }],
+    });
+    const result = await getUnavailableTeachers(exec, { schoolId: 1, date: '2026-11-19' });
+    assert.equal(result.unavailableTeachers[0].is_half_day, false);
+  });
+
 });

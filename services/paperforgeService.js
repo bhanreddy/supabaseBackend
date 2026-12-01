@@ -1,6 +1,6 @@
 import sql from '../db.js';
 import logger from '../utils/logger.js';
-import { forwardGenerate } from './paperforgeProxy.service.js';
+import { forwardGenerate, PaperForgeProxyError } from './paperforgeProxy.service.js';
 
 export const QUESTION_TYPES = {
   MCQ: 'MCQ',
@@ -70,6 +70,20 @@ export function validateBlueprint(blueprint = {}) {
   };
 }
 
+function splitMixedSections(sections, levels) {
+  let nextLevel = 0;
+  return sections.flatMap(section => {
+    const counts = levels.map(() => 0);
+    for (let n = 0; n < section.count; n++) {
+      counts[nextLevel] += 1;
+      nextLevel = (nextLevel + 1) % levels.length;
+    }
+    return levels.flatMap((difficulty, index) => counts[index]
+      ? [{ ...section, count: counts[index], difficulty }]
+      : []);
+  });
+}
+
 /**
  * Generate question paper via PaperForge Engine and persist result in SchoolIMS.
  */
@@ -106,11 +120,24 @@ export async function generateQuestionPaper({
     })),
   };
 
+  const mixedDifficulty = blueprint.difficulty_mode === 'MIXED';
+  if (mixedDifficulty && normalizedBlueprint.sections.some(section =>
+    !Number.isInteger(section.count) || !Number.isInteger(section.marks_per_question)
+  )) {
+    throw new PaperForgeProxyError(422, 'Enter whole question counts and marks for Mixed AI papers.', 'PF_BLUEPRINT_INVALID');
+  }
   const blueprintSummary = validateBlueprint(normalizedBlueprint);
+  const levels = Object.values(DIFFICULTY_LEVELS);
+  if (mixedDifficulty && blueprintSummary.totalQuestions < levels.length) {
+    throw new PaperForgeProxyError(422, 'Mixed difficulty needs at least three printed questions.', 'PF_DIFFICULTY_SHORTAGE');
+  }
+  const engineBlueprint = mixedDifficulty
+    ? { ...normalizedBlueprint, sections: splitMixedSections(normalizedBlueprint.sections, levels) }
+    : normalizedBlueprint;
 
   // Request payload formatted strictly for PaperForge engine
   const engineRequest = {
-    blueprint: normalizedBlueprint,
+    blueprint: engineBlueprint,
     subject,
     class_level: classLevel,
     document_id: options.document_id || null,
@@ -130,6 +157,12 @@ export async function generateQuestionPaper({
   const paperId = engineResponse.paper_id || null;
   const questions = Array.isArray(engineResponse.questions) ? engineResponse.questions : [];
   const compliance = engineResponse.compliance || {};
+  if (mixedDifficulty && (compliance.compliant === false || questions.length !== blueprintSummary.totalQuestions ||
+    levels.some(level => questions.filter(question => question.difficulty === level).length !==
+      engineBlueprint.sections.reduce((sum, section) => sum + (section.difficulty === level ? section.count : 0), 0))
+  )) {
+    throw new PaperForgeProxyError(422, 'PaperForge AI could not complete the requested mix and paper format. Try again or select more chapters.', 'PF_DIFFICULTY_SHORTAGE');
+  }
 
   // 2. Persist in generated_papers
   const [saved] = await sql`
@@ -159,7 +192,12 @@ export async function generateQuestionPaper({
       ${classLevel},
       ${examName || null},
       ${title || `${subject} - ${classLevel} Question Paper`},
-      ${sql.json(normalizedBlueprint)},
+      ${sql.json({
+        ...normalizedBlueprint,
+        ...(mixedDifficulty ? { difficulty_mode: 'MIXED' } : {}),
+        ...(Number.isInteger(blueprint.duration_minutes) && blueprint.duration_minutes >= 1 && blueprint.duration_minutes <= 1440
+          ? { duration_minutes: blueprint.duration_minutes } : {}),
+      })},
       ${sql.json(normalizedBlueprint.sections)},
       ${sql.json(questions)},
       ${sql.json(compliance)},
@@ -204,7 +242,7 @@ export async function generateQuestionPaper({
 /**
  * List generated papers for a school, optionally filtered by teacher.
  */
-export async function listGeneratedPapers(schoolId, { userId = null, limit = 20, offset = 0 } = {}) {
+export async function listGeneratedPapers(schoolId, { userId = null, includeTemplatePapers = true, limit = 20, offset = 0 } = {}) {
   return sql`
     SELECT
       gp.id,
@@ -214,6 +252,8 @@ export async function listGeneratedPapers(schoolId, { userId = null, limit = 20,
       gp.exam_name,
       gp.title,
       gp.status,
+      gp.blueprint->>'source' AS source,
+      gp.template_version,
       gp.created_at,
       gp.updated_at,
       jsonb_array_length(gp.questions) AS question_count,
@@ -222,8 +262,9 @@ export async function listGeneratedPapers(schoolId, { userId = null, limit = 20,
     LEFT JOIN users u ON gp.created_by_user = u.id AND u.school_id=${schoolId}
     LEFT JOIN persons p ON u.person_id = p.id AND p.school_id=${schoolId}
     WHERE gp.school_id = ${schoolId}
+      AND (${includeTemplatePapers} OR to_jsonb(gp)->>'template_id' IS NULL)
       ${userId ? sql`AND gp.created_by_user = ${userId}` : sql``}
-    ORDER BY gp.created_at DESC
+    ORDER BY gp.created_at DESC, gp.id DESC
     LIMIT ${limit}
     OFFSET ${offset}
   `;

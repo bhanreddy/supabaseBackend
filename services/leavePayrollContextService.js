@@ -1,3 +1,4 @@
+import { leaveWeightOnDate } from './leaveDuration.js';
 import sql from '../db.js';
 import { assemblePayrollInput } from './teacherPayrollService.js';
 import { calculateTeacherSalary, eachDateInclusive, monthBounds } from './teacherSalaryCalculation.js';
@@ -86,15 +87,15 @@ function monthsCovered(startDate, endDate) {
   return months;
 }
 
-function daysForRequestInMonth(leave, calculation, year, month) {
+export function daysForRequestInMonth(leave, calculation, year, month) {
   const bounds = monthBounds(year, month);
   const leaveStart = isoDate(leave.start_date);
   const leaveEnd = isoDate(leave.end_date);
   const start = leaveStart > bounds.start ? leaveStart : bounds.start;
   const end = leaveEnd < bounds.end ? leaveEnd : bounds.end;
   const categories = new Map((calculation.days || []).map((day) => [day.date, day.category]));
-  const days = eachDateInclusive(start, end).filter((date) => categories.get(date) === 'pending_leave').length;
-  return leave.half_day ? days * 0.5 : days;
+  return eachDateInclusive(start, end).filter((date) => categories.get(date) === 'pending_leave')
+    .reduce((sum, date) => sum + leaveWeightOnDate(leave, date), 0);
 }
 
 /**

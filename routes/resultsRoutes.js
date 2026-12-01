@@ -1,4 +1,5 @@
 import express from 'express';
+import { CALCULATION_VERSION } from '../services/examIntelligenceModel.js';
 import examIntelligenceRouter from './examIntelligenceRoutes.js';
 import { capabilities as examIntelligenceCapabilities, legacyAnalyticsReport, readSnapshot as readExamSnapshot } from '../services/examIntelligenceService.js';
 import sql from '../db.js';
@@ -1539,7 +1540,7 @@ router.get('/exam-analytics', requirePermission('admin.manage'), asyncHandler(as
     const data = await readExamSnapshot(tx => legacyAnalyticsReport(req.schoolId, {
       class_section_id: classSectionId, exam_id: examId, ...(studentId ? { student_id: studentId } : {}),
     }, tx));
-    await sql`INSERT INTO audit_logs(school_id,user_id,action,entity,entity_id,details) VALUES(${req.schoolId},${req.staffPortalAccess?.admin_user_id || req.user.internal_id || req.user.id},'READ exam_analytics_compatibility','exam_intelligence',${examId},${sql.json({calculation_version:'exam-intelligence/1.0.0'})})`;
+    await sql`INSERT INTO audit_logs(school_id,user_id,action,entity,entity_id,details) VALUES(${req.schoolId},${req.staffPortalAccess?.admin_user_id || req.user.internal_id || req.user.id},'READ exam_analytics_compatibility','exam_intelligence',${examId},${sql.json({calculation_version:CALCULATION_VERSION})})`;
     return sendSuccess(res, req.schoolId, data);
   }
 

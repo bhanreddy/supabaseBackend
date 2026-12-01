@@ -10,7 +10,7 @@
     "backup:weekly": "node src/index.js --type=weekly",
     "backup:monthly": "node src/index.js --type=monthly",
     "backup:manual": "node src/index.js --type=manual",
-    "restore:validate": "node ../../scripts/restore_test.js"
+    "restore:validate": "node ../../scripts/restore_test.js",
     "test": "node --test tests/*.test.js"
   },
   "dependencies": {

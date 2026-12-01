@@ -1,3 +1,9 @@
+import { enabledReleaseModules } from './config/compatibilityRelease.js';
+import { assertIsolatedTestDatabase } from './utils/testDatabaseGuard.js';
+import staffProfileCompletionRouter from './routes/staffProfileCompletionRoutes.js';
+import { avatarProvider, avatarConfiguration } from './services/avatarObjectStore.js';
+import { imageProvider, imageConfiguration } from './services/images/imagePolicy.js';
+import { checkImageSchema } from './services/images/imageSchema.js';
 import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -32,12 +38,18 @@ import { startContentPublishWorker, stopContentPublishWorker } from './services/
 import {
     startTransportJobs,
     stopTransportJobs,
+    getOptionalJobStatus,
     isTransportJobsReady,
     isDiaryDigestJobsReady,
 } from './services/transportJobService.js';
 
 const app = express();
 const port = config.port;
+const releaseModules = enabledReleaseModules();
+const copilotEnabled = releaseModules.has('school_copilot');
+const prototypeEnabled = !config.isProduction && releaseModules.has('curriculum_v2') && process.env.SCHOOLIMS_LEARNING_PROTOTYPE_ENABLED === 'true';
+if (prototypeEnabled) assertIsolatedTestDatabase(config.databaseUrl, { NODE_TEST_CONTEXT: 'learning-prototype' });
+if (copilotEnabled && process.env.SIC_ENABLED !== 'true') throw new Error('Set SIC_ENABLED=true before enabling school_copilot');
 
 // Install CORS before health routes, rate limiters, and every other middleware
 // that can finish a request. Otherwise early 429/5xx responses are unreadable
@@ -67,6 +79,7 @@ if (config.cors.managedByCatalyst) {
             'Authorization',
             'authorization-refresh',
             'x-request-id',
+            'Idempotency-Key',
             'Accept',
             'X-School-Id',
             'X-Device-Id',
@@ -85,19 +98,22 @@ if (config.cors.managedByCatalyst) {
 
 // Lightweight liveness probe — exempt from all rate limiting and auth middleware
 app.get('/api/v1/ping', (req, res) => res.json({ ok: true }));
-app.get('/api/v1/healthz', (_req, res) => res.json({ ok: true, uptime: process.uptime() }));
+app.get('/api/v1/healthz', (_req, res) => res.json({ ok: true, uptime: process.uptime(), avatar_storage: avatarProvider(), image_storage: imageProvider(),
+    ...(imageProvider() === 'r2' ? { image_delivery: imageConfiguration().publicBase } : {}),
+    ...(avatarProvider() === 'r2' ? { avatar_delivery: avatarConfiguration().publicBase } : {}) }));
 app.get('/api/v1/readyz', async (_req, res) => {
     try {
         await sql`SELECT 1`;
-        if (!isTransportJobsReady() || !isDiaryDigestJobsReady()) {
-            return res.status(503).json({
-                ok: false,
-                database: 'connected',
-                transport_jobs: isTransportJobsReady() ? 'ready' : 'starting',
-                diary_digest_jobs: isDiaryDigestJobsReady() ? 'ready' : 'starting',
-            });
-        }
-        return res.json({ ok: true, database: 'connected', transport_jobs: 'ready' });
+        if (imageProvider() === 'r2' || process.env.IMAGE_STORAGE_REGISTRY_ENABLED === 'true') await checkImageSchema(sql);
+        const transport = isTransportJobsReady() ? 'ready' : 'starting';
+        const diary = isDiaryDigestJobsReady() ? 'ready' : 'starting';
+        const ok = transport === 'ready' && diary === 'ready';
+        return res.status(ok ? 200 : 503).json({
+            ok, database: 'connected', transport_jobs: transport, diary_digest_jobs: diary,
+            ...getOptionalJobStatus(), avatar_storage: avatarProvider(), image_storage: imageProvider(),
+            ...(imageProvider() === 'r2' ? { image_delivery: imageConfiguration().publicBase } : {}),
+            ...(avatarProvider() === 'r2' ? { avatar_delivery: avatarConfiguration().publicBase } : {}),
+        });
     } catch {
         return res.status(503).json({ ok: false, database: 'unavailable' });
     }
@@ -108,6 +124,11 @@ app.get('/api/v1/readyz', async (_req, res) => {
 // → Cloud Run (appends its caller IP). `true` takes the leftmost XFF entry (the
 // real client the Worker stamped) regardless of how many hops Cloud Run adds, so
 // req.ip / rate-limit IP keying / logs reflect the actual client.
+if (avatarProvider() === 'r2') avatarConfiguration();
+if (imageProvider() === 'r2' || process.env.IMAGE_STORAGE_REGISTRY_ENABLED === 'true') imageConfiguration();
+if (imageProvider() === 'r2') {
+    if (avatarProvider() !== 'r2') throw new Error('Enable AVATAR_STORAGE_PROVIDER=r2 with IMAGE_STORAGE_PROVIDER=r2');
+}
 app.set('trust proxy', true);
 app.use(helmet({
     // Relax cross-origin policies so browser fetch (Expo Web) can reach the API
@@ -192,7 +213,27 @@ app.use(pinoHttp({
 // Middleware
 app.use(compression());
 app.use(cookieParser());
+app.use('/api/v1/curriculum/authoring', express.json({ limit: '4mb' }));
+app.use('/api/v1/curriculum/authoring', (err, req, res, next) => {
+    if (err?.type === 'entity.too.large') return res.status(413).json({ success: false, code: 'CONTENT_TOO_LARGE', error: 'Chapter payload exceeds 4 MB. Store asset bytes in the asset library.' });
+    if (err?.type === 'entity.parse.failed') return res.status(400).json({ success: false, code: 'INVALID_REQUEST', error: 'Invalid JSON document' });
+    next(err);
+});
+if (copilotEnabled) {
+    const compilerBodyPaths = /^\/api\/v1\/intelligence\/(?:query|conversations|feedback)(?:\/|$)/i;
+    app.use(compilerBodyPaths, express.json({ limit: '4kb' }));
+    app.use(compilerBodyPaths, (err, _req, res, next) => {
+        if (err?.type === 'entity.too.large') return res.status(413).json({ version: '1.0', code: 'INVALID_REQUEST', error: 'Request is too large' });
+        if (err?.type === 'entity.parse.failed') return res.status(400).json({ version: '1.0', code: 'INVALID_REQUEST', error: 'Invalid JSON document' });
+        return next(err);
+    });
+}
 app.use(express.json({ limit: config.bodyLimit }));
+
+// Student Learning Journey Prototype Static Web App (Public Preview)
+if (prototypeEnabled) {
+    app.use('/prototype', express.static(path.join(__dirname, 'public/prototype')));
+}
 
 // Auth & Audit Middleware (Global)
 app.use(identifyUser);
@@ -209,6 +250,7 @@ import studentLoginQrRouter from './routes/studentLoginQrRoutes.js';
 import roleLoginQrRouter from './routes/roleLoginQrRoutes.js';
 import libraryRouter from './routes/libraryRoutes.js';
 import studentDashboardRouter from './routes/studentDashboardRoutes.js';
+import studentLearningRouter from './routes/studentLearningRoutes.js';
 import teachersRouter from './routes/teachersRoutes.js';
 import staffRouter from './routes/staffRoutes.js';
 import staffRollNumberRouter from './routes/staffRollNumberRoutes.js';
@@ -234,6 +276,7 @@ import hostelRouter from './routes/hostelRoutes.js';
 import eventsRouter from './routes/eventsRoutes.js';
 import calendarRouter from './routes/calendarRoutes.js';
 import lmsRouter from './routes/lmsRoutes.js';
+import { adminMediaRouter, mediaRouter } from './routes/mediaRoutes.js';
 import adminRouter from './routes/adminRoutes.js';
 import actionCenterRouter from './routes/actionCenterRoutes.js';
 import auditExplorerRouter from './routes/auditExplorerRoutes.js';
@@ -285,14 +328,28 @@ import intelligenceRouter from './routes/intelligenceRoutes.js';
 import feeDueSlipsRouter from './routes/feeDueSlipsRoutes.js';
 import interventionRouter from './routes/interventionRoutes.js';
 import featureAccessRouter from './routes/featureAccessRoutes.js';
+import curriculumAuthoringRouter from './routes/curriculumAuthoringRoutes.js';
+import curriculumPublishedReadRouter from './routes/curriculumPublishedReadRoutes.js';
+import fluencyRouter from './routes/fluencyRoutes.js';
+import curriculumDomainRouter from './routes/curriculumDomainRoutes.js';
+import curriculumV1Router from './routes/curriculumV1Routes.js';
+import curriculumImportRouter from './routes/curriculumImportRoutes.js';
+import curriculumCommandCenterRouter from './routes/curriculumCommandCenterRoutes.js';
+import questionBankRouter from './routes/questionBankRoutes.js';
+import remediationRouter from './routes/remediationRoutes.js';
+import contentAssetRouter from './routes/contentAssetRoutes.js';
+import syncRouter from './routes/syncRoutes.js';
+import curriculumAnalyticsRouter from './routes/curriculumAnalyticsRoutes.js';
 import { enforceFeatureAccess } from './middleware/enforceFeatureAccess.js';
 import { requireFeature } from './middleware/requireFeature.js';
+import { schoolFeaturePolicy } from './middleware/schoolFeaturePolicy.js';
 
 // Health check endpoint (requires school_id per multi-tenant contract)
 app.get('/api/v1/health', async (req, res) => {
     try {
         // Check DB connectivity
         await sql`SELECT 1`;
+        if (imageProvider() === 'r2' || process.env.IMAGE_STORAGE_REGISTRY_ENABLED === 'true') await checkImageSchema(sql);
         sendSuccess(res, req.schoolId, {
             status: 'healthy',
             timestamp: new Date().toISOString(),
@@ -343,6 +400,7 @@ app.get('/', (req, res) => {
 });
 
 // API v1 Routes
+app.use(schoolFeaturePolicy);
 app.use('/api/v1/auth', authRouter);
 app.use('/api/v1/student-login-qr', studentLoginQrRouter);
 app.use('/api/v1/role-login-qr', roleLoginQrRouter);
@@ -350,10 +408,15 @@ app.use('/api/v1/library', libraryRouter);
 app.use('/api/v1/students/documents', studentDocumentRouter);
 app.use('/api/v1/students', studentsRouter);
 app.use('/api/v1/student', studentDashboardRouter);
+// The demo uses fixture students and is excluded from the production app.
+if (prototypeEnabled) {
+    app.use('/api/v1/student', studentLearningRouter);
+}
 app.use('/api/v1/teachers', teachersRouter);
 // Must precede /staff because staffRouter has a GET /:id catch-all.
 app.use('/api/v1/staff/student-portfolio', studentPortfolioRouter);
 app.use('/api/v1/staff/roll-numbers', staffRollNumberRouter);
+app.use('/api/v1/staff/profile-completion', staffProfileCompletionRouter);
 app.use('/api/v1/staff', staffRouter);
 app.use('/api/v1/users', userRoutes);
 app.use('/api/v1/academics', academicsRouter);
@@ -436,6 +499,7 @@ app.use('/api/v1/admin/subscription', subscriptionRouter);
 app.use('/api/v1/me', meRouter);
 app.use('/api/v1/paperforge', paperforgeRouter);
 app.use('/api/v1/messages', requireFeature('comm.messenger'), messagesRouter);
+app.use('/api/v1/sync', syncRouter);
 // Payment Gateway (Phase 2) — credential-save path. school_id is JWT-derived
 // (paths are in middleware/schoolId.js -> JWT_SCHOOL_ID_PATHS).
 app.use('/api/v1/admin/payments', paymentRouter);
@@ -443,11 +507,37 @@ app.use('/api/v1/visitor-management', visitorManagementRouter);
 app.use('/api/v1/admissions', admissionRouter);
 app.use('/api/v1/anecdotes', anecdoteRouter);
 app.use('/api/anecdotes', anecdoteRouter);
+if (copilotEnabled) {
+    const { createCompilerRouter } = await import('./routes/intelligenceCompilerRoutes.js');
+    const { statementTimeoutMs } = await import('./dist/intelligenceCompiler/planner.js');
+    app.use('/api/v1/intelligence', createCompilerRouter({
+        transaction: (run) => sql.begin(async (tx) => {
+            await tx`SELECT set_config('statement_timeout', ${String(statementTimeoutMs)}, true)`;
+            await tx`SET LOCAL lock_timeout = '250ms'`;
+            return run({ query: (text, parameters = []) => tx.unsafe(text, parameters) });
+        }),
+    }));
+}
 app.use('/api/v1/intelligence', intelligenceRouter);
 app.use('/api/intelligence', intelligenceRouter);
 app.use('/api/v1/interventions', interventionRouter);
 app.use('/api/interventions', interventionRouter);
 app.use('/api/v1/omr', enforceFeatureAccess('omr_scanner'), omrRouter);
+if (releaseModules.has('curriculum_v2')) {
+    app.use('/api/v1/curriculum/authoring/media', adminMediaRouter);
+    app.use('/api/v1/curriculum/authoring', curriculumAuthoringRouter);
+}
+app.use('/api/v1/media', mediaRouter);
+app.use('/api/v1/curriculum/published', curriculumPublishedReadRouter);
+app.use('/api/v1/fluency', fluencyRouter);
+app.use('/api/v1/curriculum/analytics', curriculumAnalyticsRouter);
+app.use('/api/v1/curriculum/import', curriculumImportRouter);
+app.use('/api/v1', curriculumV1Router);
+app.use('/api/v1/curriculum', enforceFeatureAccess('curriculum_v2'), curriculumDomainRouter);
+app.use('/api/v1/management/curriculum', curriculumCommandCenterRouter);
+app.use('/api/v1/question-bank', questionBankRouter);
+app.use('/api/v1/remediation', remediationRouter);
+app.use('/api/v1/content', contentAssetRouter);
 app.use('/api/v1/feature-access', featureAccessRouter);
 
 // Legacy routes (for backward compatibility)
@@ -542,6 +632,7 @@ server.on('listening', async () => {
     let dbOk = false;
     try {
         await sql`SELECT 1`;
+        if (imageProvider() === 'r2' || process.env.IMAGE_STORAGE_REGISTRY_ENABLED === 'true') await checkImageSchema(sql);
         dbOk = true;
     } catch (error) {
         logger.error({ error: error.message }, '❌ Database connection failed at startup');

@@ -1,3 +1,4 @@
+import { studentFeeBalanceExpression } from './feeLedgerRules.js';
 import { randomUUID } from 'crypto';
 import sql from '../db.js';
 import { sendNotificationToUsers } from './notificationService.js';
@@ -113,7 +114,7 @@ async function getStudentFeeDuesForReceipt(studentId, schoolId, academicYearCode
       sf.amount_due,
       sf.amount_paid,
       sf.discount,
-      GREATEST(sf.amount_due - sf.discount - sf.amount_paid, 0) as balance_due,
+      ${sql.unsafe(studentFeeBalanceExpression)} as balance_due,
       sf.status
     FROM student_fees sf
     JOIN fee_structures fs ON sf.fee_structure_id = fs.id
@@ -173,7 +174,7 @@ export async function enrichFeeTransaction(transaction, schoolId) {
       sf.amount_due,
       sf.amount_paid as total_paid,
       sf.discount,
-      GREATEST(sf.amount_due - sf.discount - sf.amount_paid, 0) as balance_due
+      ${sql.unsafe(studentFeeBalanceExpression)} as balance_due
     FROM fee_transactions t
     LEFT JOIN receipt_items ri ON ri.fee_transaction_id = t.id AND ri.school_id = ${schoolId}
     LEFT JOIN receipts r ON r.id = ri.receipt_id AND r.school_id = ${schoolId}

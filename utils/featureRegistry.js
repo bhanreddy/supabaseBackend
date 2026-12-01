@@ -13,34 +13,38 @@
  * Keep in sync with SuperAdmin/SuperAdminBackend/src/config/featureRegistry.js (separate deploy).
  */
 import sql from '../db.js';
+import { mixedDayLeaveEnabled, RELEASE_MODULES } from '../config/compatibilityRelease.js';
+import { getSchoolReleaseGrants } from '../middleware/schoolFeaturePolicy.js';
 
 export const STUDENT_ROLE = 'student';
 
 export const FEATURE_REGISTRY = [
+  { key: 'fluency_improver', label: 'MAXX Fluency', group: 'quick_actions', default_enabled: false, data_bearing: true, toggleable: true },
   // drawer
-  { key: 'menu.dcgd',             label: 'DCGD',            group: 'drawer',        default_enabled: true, data_bearing: true,  toggleable: true },
-  { key: 'menu.ai_doubt_assist',  label: 'AI Doubt Assist', group: 'drawer',       default_enabled: true, data_bearing: true,  toggleable: true },
-  { key: 'menu.insurance',        label: 'Insurance',       group: 'drawer',        default_enabled: true, data_bearing: false, toggleable: true },
-  { key: 'menu.money_science',    label: 'Money Science',   group: 'drawer',        default_enabled: true, data_bearing: false, toggleable: true },
+  { key: 'menu.dcgd',             label: 'DCGD',            group: 'drawer',        default_enabled: false, data_bearing: true,  toggleable: true },
+  { key: 'menu.ai_doubt_assist',  label: 'AI Doubt Assist', group: 'drawer',       default_enabled: false, data_bearing: true,  toggleable: true },
+  { key: 'menu.insurance',        label: 'Insurance',       group: 'drawer',        default_enabled: false, data_bearing: false, toggleable: true },
+  { key: 'menu.money_science',    label: 'Money Science',   group: 'drawer',        default_enabled: false, data_bearing: false, toggleable: true },
   // quick_actions
-  { key: 'quick.announcements',   label: 'Announcements',   group: 'quick_actions', default_enabled: true, data_bearing: true,  toggleable: true },
-  { key: 'quick.complaints',      label: 'Complaints',      group: 'quick_actions', default_enabled: true, data_bearing: true,  toggleable: true },
-  { key: 'quick.life_values',     label: 'Life Values',     group: 'quick_actions', default_enabled: true, data_bearing: false, toggleable: true },
-  { key: 'quick.transport',       label: 'Transport',       group: 'quick_actions', default_enabled: true, data_bearing: true,  toggleable: true },
-  { key: 'quick.hostel',          label: 'Hostel',          group: 'quick_actions', default_enabled: true, data_bearing: true,  toggleable: true },
-  { key: 'quick.science_projects',label: 'Science Projects',group: 'quick_actions', default_enabled: true, data_bearing: true,  toggleable: true },
-  { key: 'quick.profile',         label: 'Profile',         group: 'quick_actions', default_enabled: true, data_bearing: true,  toggleable: true },
+  { key: 'quick.announcements',   label: 'Announcements',   group: 'quick_actions', default_enabled: false, data_bearing: true,  toggleable: true },
+  { key: 'quick.complaints',      label: 'Complaints',      group: 'quick_actions', default_enabled: false, data_bearing: true,  toggleable: true },
+  { key: 'quick.life_values',     label: 'Life Values',     group: 'quick_actions', default_enabled: false, data_bearing: false, toggleable: true },
+  { key: 'quick.transport',       label: 'Transport',       group: 'quick_actions', default_enabled: false, data_bearing: true,  toggleable: true },
+  { key: 'quick.hostel',          label: 'Hostel',          group: 'quick_actions', default_enabled: false, data_bearing: true,  toggleable: true },
+  { key: 'quick.science_projects',label: 'Science Projects',group: 'quick_actions', default_enabled: false, data_bearing: true,  toggleable: true },
+  { key: 'quick.profile',         label: 'Profile',         group: 'quick_actions', default_enabled: false, data_bearing: true,  toggleable: true },
   // Relocated quick actions (stable keys retained for existing overrides and API guards)
-  { key: 'topbar.diary',          label: 'Diary',           group: 'quick_actions', default_enabled: true, data_bearing: true,  toggleable: true },
-  { key: 'topbar.lms',            label: 'LMS',             group: 'quick_actions', default_enabled: true, data_bearing: true,  toggleable: true },
+  { key: 'topbar.diary',          label: 'Diary',           group: 'quick_actions', default_enabled: false, data_bearing: true,  toggleable: true },
+  { key: 'topbar.lms',            label: 'LMS',             group: 'quick_actions', default_enabled: false, data_bearing: true,  toggleable: true },
+  { key: 'comm.messenger', label: 'Messenger', group: 'quick_actions', default_enabled: false, data_bearing: true, toggleable: true },
   // home
-  { key: 'home.todays_snapshot',  label: "Today's Snapshot (attendance)", group: 'home', default_enabled: true, data_bearing: true, toggleable: true },
-  { key: 'home.academic_advisor', label: 'Academic Advisor',group: 'home',          default_enabled: true, data_bearing: true,  toggleable: true },
+  { key: 'home.todays_snapshot',  label: "Today's Snapshot (attendance)", group: 'home', default_enabled: false, data_bearing: true, toggleable: true },
+  { key: 'home.academic_advisor', label: 'Academic Advisor',group: 'home',          default_enabled: false, data_bearing: true,  toggleable: true },
   // bottom_nav
-  { key: 'nav.time_table',        label: 'Time Table',      group: 'bottom_nav',    default_enabled: true, data_bearing: true,  toggleable: true },
-  { key: 'nav.fees',              label: 'Fees',            group: 'bottom_nav',    default_enabled: true, data_bearing: true,  toggleable: true },
-  { key: 'nav.results',           label: 'Results',         group: 'bottom_nav',    default_enabled: true, data_bearing: true,  toggleable: true },
-  { key: 'nav.calendar',          label: 'Academic Calendar',group: 'bottom_nav',    default_enabled: true, data_bearing: true,  toggleable: true },
+  { key: 'nav.time_table',        label: 'Time Table',      group: 'bottom_nav',    default_enabled: false, data_bearing: true,  toggleable: true },
+  { key: 'nav.fees',              label: 'Fees',            group: 'bottom_nav',    default_enabled: false, data_bearing: true,  toggleable: true },
+  { key: 'nav.results',           label: 'Results',         group: 'bottom_nav',    default_enabled: false, data_bearing: true,  toggleable: true },
+  { key: 'nav.calendar',          label: 'Academic Calendar',group: 'bottom_nav',    default_enabled: false, data_bearing: true,  toggleable: true },
   { key: 'nav.home',              label: 'Home',            group: 'bottom_nav',    default_enabled: true, data_bearing: true,  toggleable: false },
 ];
 
@@ -84,13 +88,20 @@ export function mergeOverrides(overrides = {}) {
  * registry defaults overlaid with any override rows.
  */
 export async function resolveFeatures(schoolId) {
-  return mergeOverrides(await fetchOverrides(schoolId));
+  const flags = mergeOverrides(await fetchOverrides(schoolId));
+  const grants = await getSchoolReleaseGrants(schoolId, RELEASE_MODULES).catch(() => new Set());
+  for (const key of RELEASE_MODULES) {
+    // Fluency has an existing student-portal toggle as well as a release grant.
+    flags[key] = grants.has(key) && (key !== 'fluency_improver' || flags[key]);
+  }
+  flags.leave_mixed_days = mixedDayLeaveEnabled();
+  return flags;
 }
 
 /** Effective value for a single feature (override row if present, else registry default). */
 export async function isFeatureEnabled(schoolId, featureKey) {
   const feature = getFeature(featureKey);
-  if (!feature) return true; // unknown key: never block on a typo
+  if (!feature) return false; // Unknown feature keys must never grant access.
   const [row] = await sql`
     SELECT enabled
     FROM school_feature_flags

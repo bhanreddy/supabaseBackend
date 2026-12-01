@@ -12,6 +12,7 @@ import AcademicRiskService from '../services/academicRiskService.js';
 import AcademicRecoveryService from '../services/academicRecoveryService.js';
 import AcademicImportService from '../services/academicImportService.js';
 import AcademicAIService from '../services/academicAIService.js';
+import StaffAcademicsService from '../services/staffAcademicsService.js';
 import sql from '../db.js';
 import { isStudentPortalRequest, resolveStudentId } from '../utils/studentPortal.js';
 
@@ -71,6 +72,76 @@ router.use(asyncHandler(async (req, res, next) => {
     return sendError(res, 403, 'Academic Planner is not enabled for this school');
   }
   next();
+}));
+
+// ══════════════════════════════════════════════════════════════════════════════
+// 0. STAFF ACADEMICS WORKSPACE (Bootstrap, Dashboard Overview, Effective Curriculum)
+// ══════════════════════════════════════════════════════════════════════════════
+
+/**
+ * GET /api/v1/academics/context
+ * Bootstrap contract: Resolves authenticated staff member's academic context in School 1.
+ */
+router.get('/context', requireAuth, asyncHandler(async (req, res) => {
+  const context = await StaffAcademicsService.getContext({
+    schoolId: req.schoolId,
+    userId: req.user.internal_id || req.user.id,
+    personId: req.user.person_id,
+    roles: req.user.roles || [],
+    permissions: req.user.permissions || []
+  });
+  return sendSuccess(res, req.schoolId, context);
+}));
+
+/**
+ * GET /api/v1/academics/staff/overview
+ * Primary Staff Dashboard: Teacher's command center connecting Today's class,
+ * authoritative progress (planned vs actual), this week's schedule & recovery alerts.
+ */
+router.get('/staff/overview', requireAuth, asyncHandler(async (req, res) => {
+  const { class_id, section_id, subject_id, date, staff_id } = req.query;
+
+  // Resolve staff ID
+  let targetStaffId = staff_id;
+  if (!targetStaffId && req.user.person_id) {
+    const [staffRow] = await sql`
+      SELECT id FROM staff
+      WHERE person_id = ${req.user.person_id}
+        AND school_id = ${req.schoolId}
+        AND deleted_at IS NULL
+      LIMIT 1
+    `;
+    targetStaffId = staffRow?.id;
+  }
+
+  const overview = await StaffAcademicsService.getOverview({
+    schoolId: req.schoolId,
+    staffId: targetStaffId,
+    classId: class_id,
+    sectionId: section_id,
+    subjectId: subject_id,
+    date
+  });
+
+  return sendSuccess(res, req.schoolId, overview);
+}));
+
+/**
+ * GET /api/v1/academics/curriculum/effective
+ * Resolves the assigned curriculum version hierarchy (Units -> Chapters -> Lessons)
+ * with learning objectives, competencies, activities, resources, and assessments.
+ */
+router.get('/curriculum/effective', requireAuth, asyncHandler(async (req, res) => {
+  const { curriculum_id, curriculum_version_id, class_id, subject_id, section_id } = req.query;
+  const effective = await StaffAcademicsService.getEffectiveCurriculum({
+    schoolId: req.schoolId,
+    curriculumId: curriculum_id,
+    curriculumVersionId: curriculum_version_id,
+    classId: class_id,
+    subjectId: subject_id,
+    sectionId: section_id
+  });
+  return sendSuccess(res, req.schoolId, effective);
 }));
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -734,6 +805,18 @@ router.post('/risks/:id/resolve', requireAuth, requireAnyPermission(PLANNER_RECO
     status: status || 'RESOLVED'
   });
   return sendSuccess(res, req.schoolId, resolved);
+}));
+
+/**
+ * GET /api/v1/academics/plans/:id/recovery
+ * Catch-up and remediation recommendations for an academic plan
+ */
+router.get('/plans/:id/recovery', requireAuth, asyncHandler(async (req, res) => {
+  const recovery = await StaffAcademicsService.getPlanRecovery({
+    schoolId: req.schoolId,
+    planId: req.params.id
+  });
+  return sendSuccess(res, req.schoolId, recovery);
 }));
 
 /**

@@ -23,8 +23,8 @@ WORKDIR /app
 
 # Stage 1: Build dependencies
 FROM base AS dependencies
-COPY package.json ./
-RUN npm install --omit=dev
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev
 
 # Stage 2: Final minimal runner
 FROM base AS runner

@@ -1,3 +1,4 @@
+import { tuitionCollectionPredicate } from '../services/feeLedgerRules.js';
 import express from 'express';
 import { getArrearsTransactions, getArrearsCollectionSummary, getArrearsReceiptItems } from '../services/arrearsCollectionService.js';
 import sql from '../db.js';
@@ -2314,8 +2315,7 @@ router.get('/collection-summary', requirePermission('fees.view'), asyncHandler(a
         FROM fee_transactions t
         WHERE DATE(t.paid_at) = ${date}
           AND t.school_id = ${req.schoolId}
-          AND (t.refund_of IS NULL OR t.transaction_ref NOT LIKE 'VOID-%')
-          AND NOT EXISTS (SELECT 1 FROM fee_transactions rev WHERE rev.school_id = t.school_id AND rev.refund_of = t.id AND rev.transaction_ref LIKE 'VOID-%')
+          AND ${sql.unsafe(tuitionCollectionPredicate)}
           ${receivedByFilter}
         GROUP BY t.payment_method
       `,
@@ -2338,8 +2338,7 @@ router.get('/collection-summary', requirePermission('fees.view'), asyncHandler(a
         FROM fee_transactions t
         WHERE DATE(t.paid_at) = ${date}
           AND t.school_id = ${req.schoolId}
-          AND (t.refund_of IS NULL OR t.transaction_ref NOT LIKE 'VOID-%')
-          AND NOT EXISTS (SELECT 1 FROM fee_transactions rev WHERE rev.school_id = t.school_id AND rev.refund_of = t.id AND rev.transaction_ref LIKE 'VOID-%')
+          AND ${sql.unsafe(tuitionCollectionPredicate)}
           ${receivedByFilter}
       `,
       sql`
@@ -2373,8 +2372,7 @@ router.get('/collection-summary', requirePermission('fees.view'), asyncHandler(a
           FROM fee_transactions t
           WHERE t.paid_at BETWEEN ${from_date} AND ${to_date}
             AND t.school_id = ${req.schoolId}
-            AND (t.refund_of IS NULL OR t.transaction_ref NOT LIKE 'VOID-%')
-            AND NOT EXISTS (SELECT 1 FROM fee_transactions rev WHERE rev.school_id = t.school_id AND rev.refund_of = t.id AND rev.transaction_ref LIKE 'VOID-%')
+            AND ${sql.unsafe(tuitionCollectionPredicate)}
             ${receivedByFilter}
           GROUP BY DATE_TRUNC('month', t.paid_at)
           ORDER BY period
@@ -2403,8 +2401,7 @@ router.get('/collection-summary', requirePermission('fees.view'), asyncHandler(a
           FROM fee_transactions t
           WHERE t.paid_at BETWEEN ${from_date} AND ${to_date}
             AND t.school_id = ${req.schoolId}
-            AND (t.refund_of IS NULL OR t.transaction_ref NOT LIKE 'VOID-%')
-            AND NOT EXISTS (SELECT 1 FROM fee_transactions rev WHERE rev.school_id = t.school_id AND rev.refund_of = t.id AND rev.transaction_ref LIKE 'VOID-%')
+            AND ${sql.unsafe(tuitionCollectionPredicate)}
             ${receivedByFilter}
           GROUP BY DATE(t.paid_at)
           ORDER BY period
@@ -2433,8 +2430,7 @@ router.get('/collection-summary', requirePermission('fees.view'), asyncHandler(a
         FROM fee_transactions t
         WHERE t.paid_at BETWEEN ${from_date} AND ${to_date}
           AND t.school_id = ${req.schoolId}
-          AND (t.refund_of IS NULL OR t.transaction_ref NOT LIKE 'VOID-%')
-          AND NOT EXISTS (SELECT 1 FROM fee_transactions rev WHERE rev.school_id = t.school_id AND rev.refund_of = t.id AND rev.transaction_ref LIKE 'VOID-%')
+          AND ${sql.unsafe(tuitionCollectionPredicate)}
           ${receivedByFilter}
       `,
       sql`
@@ -2464,8 +2460,7 @@ router.get('/collection-summary', requirePermission('fees.view'), asyncHandler(a
         FROM fee_transactions t
         WHERE DATE(t.paid_at) = ${today}
           AND t.school_id = ${req.schoolId}
-          AND (t.refund_of IS NULL OR t.transaction_ref NOT LIKE 'VOID-%')
-          AND NOT EXISTS (SELECT 1 FROM fee_transactions rev WHERE rev.school_id = t.school_id AND rev.refund_of = t.id AND rev.transaction_ref LIKE 'VOID-%')
+          AND ${sql.unsafe(tuitionCollectionPredicate)}
           ${receivedByFilter}
       `,
       sql`

@@ -19,7 +19,10 @@ COPY package.json package-lock.json ./
 
 # Layer Caching 2: RUN install BEFORE copying source code
 # Reproducibility: Use `npm ci` to lock versions based on package-lock.json
-RUN npm ci --omit=dev
+RUN npm ci
+COPY services/intelligenceCompiler ./services/intelligenceCompiler
+COPY services/feeLedgerRules.* services/approvalAccess.* services/workingDayResolver.d.ts ./services/
+RUN npm run build:sic && npm prune --omit=dev --ignore-scripts --no-package-lock
 
 # Stage 2: runner
 FROM node:20.18.0-slim AS runner
@@ -38,6 +41,7 @@ ENV NODE_ENV=production
 
 # Copy only what is strictly necessary from the builder stage
 COPY --from=builder --chown=appuser:appuser /app/node_modules ./node_modules
+COPY --from=builder --chown=appuser:appuser /app/dist/intelligenceCompiler ./dist/intelligenceCompiler
 # Copy source code LAST to optimize caching
 COPY --chown=appuser:appuser . .
 

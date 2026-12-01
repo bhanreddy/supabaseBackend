@@ -1,0 +1,1146 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>SchoolIMS — Student Learning Journey</title>
+  <meta name="description" content="Next-generation unified Student Learning Journey: Today's Lesson, Guided Practice, Mastery Intelligence, and Adaptive Remediation.">
+  <!-- Fonts -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Outfit:wght@500;600;700;800&family=JetBrains+Mono:wght@500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <div id="app-root" class="app-container">
+    
+    <!-- Top Global Bar: Persona Switcher, Offline Indicator, Teacher Mode -->
+    <header class="prototype-bar" id="prototype-header">
+      <div class="prototype-bar-left">
+        <div class="school-brand">
+          <span class="brand-badge">SchoolIMS</span>
+          <span class="brand-edition">NEX MAXX Pilot</span>
+        </div>
+        <div class="persona-selector-wrap">
+          <label for="persona-select" class="persona-label">Student Persona:</label>
+          <select id="persona-select" class="persona-select" onchange="switchPersona(this.value)">
+            <option value="1001" selected>Student A: Bhanu Reddy (Strong • 92%)</option>
+            <option value="1002">Student B: Aarav Sharma (Average • 68% → Remediation)</option>
+            <option value="1003">Student C: Diya Patel (Struggling • 31% → Teacher Attention)</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="prototype-bar-right">
+        <!-- Offline Toggle -->
+        <button id="offline-toggle-btn" class="utility-chip online" onclick="toggleOfflineMode()" title="Toggle simulated network connectivity">
+          <span class="status-dot"></span>
+          <span id="network-status-text">Online</span>
+        </button>
+
+        <!-- Offline Queue Counter -->
+        <div id="sync-queue-badge" class="sync-queue-pill hidden">
+          <span class="sync-icon">⚡</span>
+          <span id="sync-queue-count">0</span> queued
+        </div>
+
+        <!-- Teacher Dashboard View Toggle -->
+        <button id="teacher-view-toggle-btn" class="utility-chip teacher-chip" onclick="toggleTeacherView()">
+          <span class="chip-icon">👩‍🏫</span>
+          <span>Teacher View</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Viewport (Centered Phone Frame on Desktop, Full-bleed on Mobile) -->
+    <div class="viewport-wrapper">
+      <main class="mobile-frame" id="mobile-viewport">
+
+        <!-- ==============================================
+             SCREEN 01: TODAY'S LEARNING COMMAND CENTER
+             ============================================== -->
+        <section id="screen-today" class="journey-screen active">
+          <!-- Greeting Header -->
+          <div class="student-hero-header">
+            <div class="greeting-row">
+              <div>
+                <h1 class="greeting-title" id="student-greeting-text">Good Morning, Bhanu 👋</h1>
+                <p class="greeting-subtitle">Grade 5-A • Roll No. <span id="student-roll-text">01</span></p>
+              </div>
+              <div class="streak-badge" id="streak-pill">
+                <span class="streak-flame">🔥</span>
+                <span class="streak-count" id="streak-days-count">4</span> <span class="streak-label">day streak</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Hero Lesson Card -->
+          <div class="hero-learning-card" id="today-hero-card">
+            <div class="hero-top-row">
+              <span class="subject-pill math-pill">Mathematics</span>
+              <span class="period-pill">Period 3 • 10:30 AM</span>
+            </div>
+
+            <div class="hero-lesson-meta">
+              <span class="chapter-label">Chapter 4 • Fractions</span>
+              <h2 class="hero-lesson-title" id="today-lesson-title">Fractions: Comparing Fractions</h2>
+              <p class="hero-teacher-line">Teacher: <strong>Mrs. Kavitha</strong> • Duration: <strong>35 mins</strong></p>
+            </div>
+
+            <!-- Progress Meter -->
+            <div class="hero-progress-section">
+              <div class="progress-bar-header">
+                <span class="progress-label">Today's Progress</span>
+                <span class="progress-percentage-text" id="hero-progress-percent">72%</span>
+              </div>
+              <div class="progress-track">
+                <div class="progress-fill" id="hero-progress-fill" style="width: 72%;"></div>
+              </div>
+            </div>
+
+            <!-- Primary & Secondary CTAs -->
+            <div class="hero-actions">
+              <button id="btn-continue-learning" class="primary-hero-btn" onclick="navigateToScreen('screen-practice')">
+                <span class="btn-icon">▶</span>
+                <span>Continue Learning</span>
+              </button>
+              <button id="btn-view-lesson-plan" class="secondary-hero-btn" onclick="navigateToScreen('screen-lesson-overview')">
+                View Lesson Plan
+              </button>
+            </div>
+          </div>
+
+          <!-- Today's Learning Stack -->
+          <div class="section-card learning-stack-card">
+            <div class="section-header">
+              <h3 class="section-title">Today's Learning Stack</h3>
+              <span class="section-badge">Step 3 of 5</span>
+            </div>
+
+            <div class="stack-list" id="today-learning-stack-list">
+              <!-- Dynamically populated or static baseline -->
+              <div class="stack-item completed" onclick="navigateToScreen('screen-resource-viewer', 'video')">
+                <span class="stack-status-icon">✓</span>
+                <div class="stack-item-info">
+                  <span class="stack-item-title">Watch Concept Video</span>
+                  <span class="stack-item-meta">4 mins • Completed</span>
+                </div>
+                <span class="stack-arrow">›</span>
+              </div>
+
+              <div class="stack-item completed" onclick="navigateToScreen('screen-learning-content')">
+                <span class="stack-status-icon">✓</span>
+                <div class="stack-item-info">
+                  <span class="stack-item-title">Read Lesson Summary & Examples</span>
+                  <span class="stack-item-meta">Multimodal explanation • Completed</span>
+                </div>
+                <span class="stack-arrow">›</span>
+              </div>
+
+              <div class="stack-item active" onclick="navigateToScreen('screen-practice')">
+                <span class="stack-status-icon pulse">→</span>
+                <div class="stack-item-info">
+                  <span class="stack-item-title">Practice Questions</span>
+                  <span class="stack-item-meta">6 / 10 Completed • In Progress</span>
+                </div>
+                <span class="stack-badge-active">Active</span>
+              </div>
+
+              <div class="stack-item locked" id="stack-item-mastery" onclick="navigateToScreen('screen-mastery-check')">
+                <span class="stack-status-icon">○</span>
+                <div class="stack-item-info">
+                  <span class="stack-item-title">Mastery Check</span>
+                  <span class="stack-item-meta">5 Questions • 6 mins</span>
+                </div>
+                <span class="stack-lock-icon">🔒</span>
+              </div>
+
+              <div class="stack-item pending" id="stack-item-remediation" onclick="navigateToScreen('screen-remediation')">
+                <span class="stack-status-icon">○</span>
+                <div class="stack-item-info">
+                  <span class="stack-item-title">Targeted Remediation</span>
+                  <span class="stack-item-meta" id="stack-remediation-meta">Triggers if mastery &lt; 60%</span>
+                </div>
+                <span class="stack-arrow">›</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Quick Recommendations -->
+          <div class="section-card recommendations-card">
+            <h3 class="section-title">Recommended For You</h3>
+            <div id="today-recommendations-container" class="recommendations-container">
+              <div class="recommendation-box" onclick="navigateToScreen('screen-practice')">
+                <div class="rec-icon">🎯</div>
+                <div class="rec-content">
+                  <h4 class="rec-title">Practice Comparing Fractions</h4>
+                  <p class="rec-reason">You improved from 52% → 68%. One more practice set will push this skill to Proficient.</p>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+
+        <!-- ==============================================
+             SCREEN 02: TODAY'S LESSON OVERVIEW
+             ============================================== -->
+        <section id="screen-lesson-overview" class="journey-screen">
+          <div class="screen-header">
+            <button class="back-nav-btn" onclick="navigateToScreen('screen-today')">‹ Back</button>
+            <h2 class="header-screen-title">Lesson Overview</h2>
+            <div class="header-placeholder"></div>
+          </div>
+
+          <div class="lesson-meta-banner">
+            <span class="curriculum-tag">NCF/NEP Aligned • Mathematics</span>
+            <h3 class="overview-title">Comparing Fractions</h3>
+            <p class="overview-sub">Grade 5 • Chapter 4 • Fractions</p>
+
+            <div class="overview-stats-grid">
+              <div class="stat-cell">
+                <span class="stat-label">Teacher</span>
+                <span class="stat-val">Mrs. Kavitha</span>
+              </div>
+              <div class="stat-cell">
+                <span class="stat-label">Period</span>
+                <span class="stat-val">3 (10:30 AM)</span>
+              </div>
+              <div class="stat-cell">
+                <span class="stat-label">Est. Time</span>
+                <span class="stat-val">35 mins</span>
+              </div>
+              <div class="stat-cell">
+                <span class="stat-label">Completion</span>
+                <span class="stat-val accent-val" id="overview-completion-stat">72%</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Learning Objective -->
+          <div class="section-card objective-card">
+            <span class="badge-subhead">Learning Objective</span>
+            <blockquote class="objective-quote">
+              "By the end of this lesson, you should be able to compare two fractions with different denominators."
+            </blockquote>
+          </div>
+
+          <!-- You Will Learn -->
+          <div class="section-card you-will-learn-card">
+            <span class="badge-subhead">You Will Learn</span>
+            <ul class="learning-outcomes-list">
+              <li>
+                <span class="check-bullet">✓</span>
+                <div>
+                  <strong>Understand numerator &amp; denominator relationships</strong>
+                  <span class="outcome-id-pill">LO-MATH-G5-01</span>
+                </div>
+              </li>
+              <li>
+                <span class="check-bullet">✓</span>
+                <div>
+                  <strong>Convert fractions to comparable forms (LCM)</strong>
+                  <span class="outcome-id-pill">LO-MATH-G5-02</span>
+                </div>
+              </li>
+              <li>
+                <span class="check-bullet">✓</span>
+                <div>
+                  <strong>Identify the larger or smaller fraction accurately</strong>
+                  <span class="outcome-id-pill">LO-MATH-G5-03</span>
+                </div>
+              </li>
+            </ul>
+          </div>
+
+          <!-- Structured Learning Blocks -->
+          <div class="section-card">
+            <span class="badge-subhead">Structured Learning Blocks</span>
+            <div class="blocks-flow-list">
+              <div class="block-step-item completed" onclick="navigateToScreen('screen-learning-content', 'discover')">
+                <div class="block-num">1</div>
+                <div class="block-details">
+                  <div class="block-title">Discover</div>
+                  <div class="block-desc">Real-world pizza engagement challenge</div>
+                </div>
+                <span class="block-status-badge">Done</span>
+              </div>
+
+              <div class="block-step-item completed" onclick="navigateToScreen('screen-learning-content', 'understand')">
+                <div class="block-num">2</div>
+                <div class="block-details">
+                  <div class="block-title">Understand</div>
+                  <div class="block-desc">Visual, audio &amp; bilingual explanation</div>
+                </div>
+                <span class="block-status-badge">Done</span>
+              </div>
+
+              <div class="block-step-item completed" onclick="navigateToScreen('screen-learning-content', 'example')">
+                <div class="block-num">3</div>
+                <div class="block-details">
+                  <div class="block-title">Worked Example</div>
+                  <div class="block-desc">Step-by-step LCM conversion breakdown</div>
+                </div>
+                <span class="block-status-badge">Done</span>
+              </div>
+
+              <div class="block-step-item completed" onclick="navigateToScreen('screen-resource-viewer', 'interactive')">
+                <div class="block-num">4</div>
+                <div class="block-details">
+                  <div class="block-title">Try It (Interactive)</div>
+                  <div class="block-desc">Interactive fraction bars manipulative</div>
+                </div>
+                <span class="block-status-badge">Done</span>
+              </div>
+
+              <div class="block-step-item active" onclick="navigateToScreen('screen-practice')">
+                <div class="block-num pulse">5</div>
+                <div class="block-details">
+                  <div class="block-title">Guided Practice</div>
+                  <div class="block-desc">10 adaptive progressive difficulty questions</div>
+                </div>
+                <span class="block-status-badge active-badge">In Progress</span>
+              </div>
+
+              <div class="block-step-item" onclick="navigateToScreen('screen-mastery-check')">
+                <div class="block-num">6</div>
+                <div class="block-details">
+                  <div class="block-title">Mastery Check</div>
+                  <div class="block-desc">5 Competency check questions</div>
+                </div>
+                <span class="block-status-badge">Ready</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="sticky-footer-cta">
+            <button class="primary-hero-btn full-btn" onclick="navigateToScreen('screen-learning-content')">
+              Open Learning Content
+            </button>
+          </div>
+        </section>
+
+
+        <!-- ==============================================
+             SCREEN 03: LEARNING CONTENT (DISCOVER / UNDERSTAND)
+             ============================================== -->
+        <section id="screen-learning-content" class="journey-screen">
+          <div class="screen-header">
+            <button class="back-nav-btn" onclick="navigateToScreen('screen-lesson-overview')">‹ Overview</button>
+            <h2 class="header-screen-title">Learn: Comparing Fractions</h2>
+            <!-- Bilingual Language Switcher (Section 7) -->
+            <div class="bilingual-toggle" id="lang-switch-toggle">
+              <button id="lang-en-btn" class="lang-opt-btn active" onclick="setLanguage('en')">English</button>
+              <button id="lang-te-btn" class="lang-opt-btn" onclick="setLanguage('te')">తెలుగు</button>
+            </div>
+          </div>
+
+          <!-- Section 6: Discover -->
+          <div class="section-card block-section" id="block-discover-card">
+            <div class="block-tag-header">
+              <span class="step-chip">Block 1: Discover</span>
+              <span class="diagnostic-tag">Diagnostic Engagement</span>
+            </div>
+
+            <div class="discover-scenario-box">
+              <div class="pizza-illustration">🍕 🍕</div>
+              <p class="discover-prompt" id="discover-prompt-text">
+                Riya ate <strong>2/4</strong> of a pizza.<br>
+                Arun ate <strong>3/6</strong> of the same pizza.<br><br>
+                <strong>Who ate more pizza?</strong>
+              </p>
+
+              <div class="discover-options-grid" id="discover-options">
+                <button class="discover-btn" onclick="selectDiscoverOption('Riya')">Riya</button>
+                <button class="discover-btn" onclick="selectDiscoverOption('Arun')">Arun</button>
+                <button class="discover-btn" id="discover-correct-btn" onclick="selectDiscoverOption('Same amount')">Same amount</button>
+                <button class="discover-btn" onclick="selectDiscoverOption('I don\'t know')">I don't know</button>
+              </div>
+
+              <div id="discover-feedback" class="diagnostic-feedback-box hidden">
+                <span class="feedback-icon">💡</span>
+                <p id="discover-feedback-text">
+                  Great observation! 2/4 and 3/6 are equal to 1/2. They ate the exact same amount.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <!-- Section 7: Understand -->
+          <div class="section-card block-section" id="block-understand-card">
+            <div class="block-tag-header">
+              <span class="step-chip">Block 2: Understand</span>
+              <span class="multimodal-tag">Visual &amp; Audio</span>
+            </div>
+
+            <h3 class="understand-title" id="understand-heading">Comparing Fractions with Unlike Denominators</h3>
+
+            <!-- Visual Fraction Bars Representation -->
+            <div class="visual-fraction-container">
+              <div class="fraction-bar-item">
+                <div class="bar-label">
+                  <span>Fraction 1: <strong>2/3</strong></span>
+                  <span class="converted-label">Converted: <strong>8/12</strong></span>
+                </div>
+                <div class="bar-strip bar-2-3">
+                  <div class="bar-portion filled" style="width: 66.6%;"></div>
+                  <div class="bar-divider" style="left: 33.3%;"></div>
+                  <div class="bar-divider" style="left: 66.6%;"></div>
+                </div>
+              </div>
+
+              <div class="fraction-bar-item">
+                <div class="bar-label">
+                  <span>Fraction 2: <strong>3/4</strong></span>
+                  <span class="converted-label">Converted: <strong>9/12</strong></span>
+                </div>
+                <div class="bar-strip bar-3-4">
+                  <div class="bar-portion filled highlight-portion" style="width: 75%;"></div>
+                  <div class="bar-divider" style="left: 25%;"></div>
+                  <div class="bar-divider" style="left: 50%;"></div>
+                  <div class="bar-divider" style="left: 75%;"></div>
+                </div>
+              </div>
+
+              <div class="visual-verdict">
+                <span class="verdict-icon">👉</span>
+                <span><strong>9/12 > 8/12</strong>, therefore <strong>3/4 > 2/3</strong>!</span>
+              </div>
+            </div>
+
+            <!-- Short Pedagogical Explanation (Bilingual) -->
+            <div class="explanation-text-box">
+              <p id="explanation-bilingual-content">
+                When fractions have different denominators (like 2/3 and 3/4), their parts are different sizes. To compare them, convert both to have the same common denominator (LCM of 3 and 4 is 12). Then compare their numerators: 8/12 &lt; 9/12, so 2/3 &lt; 3/4.
+              </p>
+            </div>
+
+            <!-- Audio Player -->
+            <div class="audio-explanation-player">
+              <button id="audio-play-btn" class="audio-btn" onclick="toggleAudioExplanation()">
+                <span id="audio-icon">▶</span>
+              </button>
+              <div class="audio-info">
+                <span class="audio-label" id="audio-label-text">Audio Explanation (Telugu / English)</span>
+                <span class="audio-time">1:48 min</span>
+              </div>
+              <span class="audio-wave"></span>
+            </div>
+          </div>
+
+          <!-- Section 8: Resources Link / Bottom CTA -->
+          <div class="action-footer-dual">
+            <button class="secondary-hero-btn" onclick="navigateToScreen('screen-resource-viewer')">
+              📚 View All Resources
+            </button>
+            <button class="primary-hero-btn" onclick="navigateToScreen('screen-practice')">
+              Start Practice ➔
+            </button>
+          </div>
+        </section>
+
+
+        <!-- ==============================================
+             SCREEN 04: RESOURCE VIEWER (TRACKED COMPLETION)
+             ============================================== -->
+        <section id="screen-resource-viewer" class="journey-screen">
+          <div class="screen-header">
+            <button class="back-nav-btn" onclick="navigateToScreen('screen-today')">‹ Back</button>
+            <h2 class="header-screen-title">Lesson Resources</h2>
+            <div class="header-placeholder"></div>
+          </div>
+
+          <div class="resources-intro-card">
+            <p>Every resource produces measurable telemetry. Videos track watch duration; worksheets require verified completion.</p>
+          </div>
+
+          <!-- Resource Tabs -->
+          <div class="resource-selector-tabs">
+            <button class="tab-btn active" onclick="switchResourceTab('video')">▶ Video</button>
+            <button class="tab-btn" onclick="switchResourceTab('interactive')">🧩 Visualizer</button>
+            <button class="tab-btn" onclick="switchResourceTab('notes')">📖 Notes</button>
+            <button class="tab-btn" onclick="switchResourceTab('worksheet')">📄 Worksheet</button>
+          </div>
+
+          <!-- Video Player Tab -->
+          <div id="res-tab-video" class="resource-pane active">
+            <div class="video-mock-player">
+              <div class="video-canvas">
+                <div class="video-overlay-info">
+                  <span class="vid-badge">HD</span>
+                  <span class="vid-title">Comparing Unlike Fractions (NCF Grade 5)</span>
+                </div>
+                <div class="video-play-center" id="vid-play-button" onclick="toggleSimulatedVideo()">
+                  <span id="vid-play-icon">▶</span>
+                </div>
+              </div>
+              <div class="video-controls">
+                <span id="vid-time-display">04:36 / 04:40</span>
+                <div class="vid-seek-bar">
+                  <div class="vid-seek-fill" id="vid-seek-fill" style="width: 95%;"></div>
+                </div>
+                <span class="completion-pill-live" id="vid-completion-badge">✓ Completed</span>
+              </div>
+            </div>
+            <div class="resource-meta-footer">
+              <span class="rule-hint">Rule: Watched 4:35+ (90%) → Auto marked COMPLETED</span>
+              <button class="verify-action-btn" onclick="simulateVideoFinish()">Simulate Full Watch</button>
+            </div>
+          </div>
+
+          <!-- Interactive Fraction Visualizer Tab -->
+          <div id="res-tab-interactive" class="resource-pane">
+            <div class="interactive-tool-card">
+              <h4 class="tool-title">Interactive Fraction Comparison Tool</h4>
+              <p class="tool-sub">Adjust denominators and compare visually in real-time.</p>
+
+              <div class="interactive-controls">
+                <div class="fraction-input-group">
+                  <label>Fraction A:</label>
+                  <select id="frac-a-select" onchange="updateInteractiveVisualizer()">
+                    <option value="2/3">2/3</option>
+                    <option value="3/4">3/4</option>
+                    <option value="1/2" selected>1/2</option>
+                    <option value="5/6">5/6</option>
+                  </select>
+                </div>
+                <div class="versus-label">VS</div>
+                <div class="fraction-input-group">
+                  <label>Fraction B:</label>
+                  <select id="frac-b-select" onchange="updateInteractiveVisualizer()">
+                    <option value="3/4" selected>3/4</option>
+                    <option value="2/5">2/5</option>
+                    <option value="5/8">5/8</option>
+                    <option value="7/12">7/12</option>
+                  </select>
+                </div>
+              </div>
+
+              <!-- Interactive Bars -->
+              <div class="visualizer-display">
+                <div class="vis-bar-row">
+                  <span id="vis-label-a">1/2</span>
+                  <div class="vis-bar-track">
+                    <div class="vis-bar-fill" id="vis-fill-a" style="width: 50%;"></div>
+                  </div>
+                </div>
+                <div class="vis-bar-row">
+                  <span id="vis-label-b">3/4</span>
+                  <div class="vis-bar-track">
+                    <div class="vis-bar-fill" id="vis-fill-b" style="width: 75%;"></div>
+                  </div>
+                </div>
+                <div class="vis-result" id="vis-comparison-text">
+                  3/4 is greater than 1/2 by 1/4 (25%).
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Lesson Notes Tab -->
+          <div id="res-tab-notes" class="resource-pane">
+            <div class="notes-reader-card">
+              <h4 class="notes-title">Summary Rules for Comparing Fractions</h4>
+              <div class="notes-body">
+                <p><strong>Rule 1: Same Denominators</strong><br>
+                If denominators are equal, simply compare the numerators: <code>3/7 &lt; 5/7</code>.</p>
+                <hr>
+                <p><strong>Rule 2: Same Numerators</strong><br>
+                If numerators are equal, the fraction with the smaller denominator is larger: <code>2/3 &gt; 2/5</code> (larger slice size!).</p>
+                <hr>
+                <p><strong>Rule 3: Different Denominators</strong><br>
+                Find the LCM of both denominators, convert each fraction to an equivalent form, then compare numerators.</p>
+              </div>
+              <button class="secondary-hero-btn full-btn" onclick="markNotesRead()">✓ Mark Notes as Read</button>
+            </div>
+          </div>
+
+          <!-- Worksheet Tab -->
+          <div id="res-tab-worksheet" class="resource-pane">
+            <div class="worksheet-card">
+              <div class="ws-icon">📄</div>
+              <h4>Class Worksheet: Comparing Fractions Strips</h4>
+              <p>10 Practice problems for classroom and homework submission.</p>
+              <div class="ws-status-callout" id="ws-status-msg">
+                ⚠️ Status: Opened. Completion requires verified teacher submission.
+              </div>
+              <button class="primary-hero-btn full-btn" onclick="submitWorksheetMock()">
+                Submit Homework for Verification
+              </button>
+            </div>
+          </div>
+
+          <div class="sticky-footer-cta">
+            <button class="primary-hero-btn full-btn" onclick="navigateToScreen('screen-practice')">
+              Proceed to Practice Questions ➔
+            </button>
+          </div>
+        </section>
+
+
+        <!-- ==============================================
+             SCREEN 05: GUIDED PRACTICE
+             ============================================== -->
+        <section id="screen-practice" class="journey-screen">
+          <div class="screen-header">
+            <button class="back-nav-btn" onclick="navigateToScreen('screen-today')">‹ Back</button>
+            <div class="practice-header-meta">
+              <span class="meta-small">Comparing Fractions</span>
+              <span class="meta-question-count" id="practice-progress-count">Question 6 of 10</span>
+            </div>
+            <div class="difficulty-chip" id="practice-diff-badge">MEDIUM</div>
+          </div>
+
+          <!-- Progress Bar -->
+          <div class="practice-progress-bar">
+            <div class="practice-progress-fill" id="practice-progress-fill" style="width: 60%;"></div>
+          </div>
+
+          <!-- Question Card -->
+          <div class="question-container-card">
+            <div class="question-prompt-box">
+              <span class="q-seq-badge" id="q-sequence-num">Q6</span>
+              <h3 class="question-prompt-text" id="question-prompt-text">
+                Arrange in ascending order: 1/2, 1/4, 3/4.
+              </h3>
+            </div>
+
+            <!-- Options Grid -->
+            <div class="options-container" id="practice-options-container">
+              <button class="option-btn" onclick="submitPracticeAnswer('1/4, 1/2, 3/4', true)">
+                <span class="opt-letter">A</span>
+                <span class="opt-text">1/4, 1/2, 3/4</span>
+              </button>
+              <button class="option-btn" onclick="submitPracticeAnswer('3/4, 1/2, 1/4', false)">
+                <span class="opt-letter">B</span>
+                <span class="opt-text">3/4, 1/2, 1/4</span>
+              </button>
+              <button class="option-btn" onclick="submitPracticeAnswer('1/2, 1/4, 3/4', false)">
+                <span class="opt-letter">C</span>
+                <span class="opt-text">1/2, 1/4, 3/4</span>
+              </button>
+            </div>
+
+            <!-- Hint Section (Section 10) -->
+            <div class="hint-accordion">
+              <button id="toggle-hint-btn" class="hint-toggle-btn" onclick="toggleHint()">
+                <span>💡 Need a hint?</span>
+                <span id="hint-chevron">▼</span>
+              </button>
+              <div id="hint-content" class="hint-content-box hidden">
+                <p id="practice-hint-text">Convert 1/2 to 2/4. Then compare 1/4, 2/4, 3/4.</p>
+              </div>
+            </div>
+          </div>
+        </section>
+
+
+        <!-- ==============================================
+             SCREEN 06: PRACTICE FEEDBACK (NOT JUST WRONG)
+             ============================================== -->
+        <section id="screen-practice-feedback" class="journey-screen">
+          <div class="feedback-card-container">
+            <div class="feedback-icon-banner" id="feedback-banner-icon">💡</div>
+            <h2 class="feedback-title" id="feedback-title-text">Not quite.</h2>
+            
+            <div class="feedback-explanation-box">
+              <p id="feedback-main-message">
+                Remember: Fractions should first be converted to comparable denominators before comparing their numerators.
+              </p>
+            </div>
+
+            <div class="feedback-suggested-actions" id="feedback-action-buttons">
+              <button class="feedback-action-btn primary" onclick="retryPracticeQuestion()">
+                Try Again
+              </button>
+              <button class="feedback-action-btn secondary" onclick="navigateToScreen('screen-learning-content', 'example')">
+                Show Worked Example
+              </button>
+              <button class="feedback-action-btn secondary" onclick="navigateToScreen('screen-resource-viewer', 'video')">
+                Watch 2-min Explanation
+              </button>
+            </div>
+          </div>
+        </section>
+
+
+        <!-- ==============================================
+             SCREEN 07: MASTERY CHECK (5 QUESTIONS, ~6 MINS)
+             ============================================== -->
+        <section id="screen-mastery-check" class="journey-screen">
+          <div class="screen-header">
+            <button class="back-nav-btn" onclick="navigateToScreen('screen-today')">✕ Exit</button>
+            <div class="check-timer-pill">
+              <span>⏱ 05:42</span>
+            </div>
+            <div class="check-progress-num" id="mc-counter">Q1 of 5</div>
+          </div>
+
+          <div class="mastery-check-card">
+            <div class="mc-prompt-box">
+              <span class="mc-badge">Competency Evaluation</span>
+              <h3 class="mc-question-text" id="mc-question-text">
+                Which of the following fractions is greater than 3/5?
+              </h3>
+            </div>
+
+            <div class="mc-options-list" id="mc-options-list">
+              <button class="mc-opt-btn" onclick="selectMasteryCheckAnswer('1/2', false)">
+                <span class="mc-opt-marker">A</span>
+                <span>1/2</span>
+              </button>
+              <button class="mc-opt-btn" onclick="selectMasteryCheckAnswer('4/7', false)">
+                <span class="mc-opt-marker">B</span>
+                <span>4/7</span>
+              </button>
+              <button class="mc-opt-btn" onclick="selectMasteryCheckAnswer('7/10', true)">
+                <span class="mc-opt-marker">C</span>
+                <span>7/10</span>
+              </button>
+              <button class="mc-opt-btn" onclick="selectMasteryCheckAnswer('5/9', false)">
+                <span class="mc-opt-marker">D</span>
+                <span>5/9</span>
+              </button>
+            </div>
+
+            <div class="mc-nav-row">
+              <button class="secondary-hero-btn" onclick="previousMasteryQuestion()">Previous</button>
+              <button id="mc-next-btn" class="primary-hero-btn" onclick="nextMasteryQuestion()">Next Question ›</button>
+            </div>
+          </div>
+        </section>
+
+
+        <!-- ==============================================
+             SCREEN 08: MASTERY RESULT (CELEBRATION / NEXT)
+             ============================================== -->
+        <section id="screen-mastery-result" class="journey-screen">
+          <div class="celebration-hero-card">
+            <div class="confetti-emoji">🎉 ✨ 🏆</div>
+            <h2 class="celebration-title" id="result-headline">Amazing work!</h2>
+            <p class="celebration-sub" id="result-subline">You've mastered:</p>
+            <h3 class="mastered-skill-name" id="result-skill-name">Comparing Fractions</h3>
+
+            <!-- Metrics Card -->
+            <div class="result-metrics-grid">
+              <div class="res-metric-cell">
+                <span class="metric-num highlight" id="result-score-val">86%</span>
+                <span class="metric-label">Mastery Score</span>
+              </div>
+              <div class="res-metric-cell">
+                <span class="metric-num" id="result-accuracy-val">9 / 10</span>
+                <span class="metric-label">Practice Accuracy</span>
+              </div>
+              <div class="res-metric-cell">
+                <span class="metric-num green-text" id="result-growth-val">+17%</span>
+                <span class="metric-label">Growth</span>
+              </div>
+            </div>
+
+            <div class="mastery-state-pill" id="result-state-pill">
+              ⭐ MASTERED
+            </div>
+
+            <!-- Unlocked Actions (Section 19: Never punish strong students) -->
+            <div class="next-action-container">
+              <span class="next-label">WHAT'S NEXT?</span>
+              <button class="primary-hero-btn full-btn" onclick="navigateToScreen('screen-progress')">
+                🚀 Challenge Yourself: Fraction Word Problems
+              </button>
+              <button class="secondary-hero-btn full-btn" onclick="navigateToScreen('screen-today')">
+                Continue Learning: Adding Fractions
+              </button>
+            </div>
+          </div>
+        </section>
+
+
+        <!-- ==============================================
+             SCREEN 09: REMEDIATION JOURNEY
+             ============================================== -->
+        <section id="screen-remediation" class="journey-screen">
+          <div class="screen-header">
+            <button class="back-nav-btn" onclick="navigateToScreen('screen-today')">‹ Back</button>
+            <h2 class="header-screen-title">Targeted Remediation</h2>
+            <div class="header-placeholder"></div>
+          </div>
+
+          <div class="remediation-intro-box">
+            <span class="rem-tag">Personalized Support</span>
+            <h3 class="rem-headline">Let's strengthen one concept.</h3>
+            <p class="rem-concept-title">Comparing fractions with different denominators</p>
+            
+            <div class="diagnostic-breakdown">
+              <div class="diag-item good">
+                <span class="diag-bullet">✓</span>
+                <span>You already understand: <strong>Same-denominator fractions</strong></span>
+              </div>
+              <div class="diag-item focus">
+                <span class="diag-bullet">→</span>
+                <span>We'll work on: <strong>Finding common denominators (LCM)</strong></span>
+              </div>
+            </div>
+          </div>
+
+          <!-- 5 Steps Flow -->
+          <div class="remediation-steps-list" id="remediation-steps-container">
+            <div class="rem-step-row active" id="rem-step-1">
+              <div class="rem-step-index">1</div>
+              <div class="rem-step-body">
+                <div class="rem-step-title">Step 1 — Relearn</div>
+                <div class="rem-step-desc">2-minute micro explanation on LCM conversions</div>
+              </div>
+              <button class="rem-action-btn" onclick="executeRemediationStep(1)">Start ›</button>
+            </div>
+
+            <div class="rem-step-row pending" id="rem-step-2">
+              <div class="rem-step-index">2</div>
+              <div class="rem-step-body">
+                <div class="rem-step-title">Step 2 — Worked Example</div>
+                <div class="rem-step-desc">One fully solved problem: 2/3 vs 3/5</div>
+              </div>
+              <button class="rem-action-btn" onclick="executeRemediationStep(2)">View</button>
+            </div>
+
+            <div class="rem-step-row pending" id="rem-step-3">
+              <div class="rem-step-index">3</div>
+              <div class="rem-step-body">
+                <div class="rem-step-title">Step 3 — Guided Question</div>
+                <div class="rem-step-desc">Solve with step-by-step hint assistance</div>
+              </div>
+              <button class="rem-action-btn" onclick="executeRemediationStep(3)">Solve</button>
+            </div>
+
+            <div class="rem-step-row pending" id="rem-step-4">
+              <div class="rem-step-index">4</div>
+              <div class="rem-step-body">
+                <div class="rem-step-title">Step 4 — Independent Questions</div>
+                <div class="rem-step-desc">Three progressive comparison problems</div>
+              </div>
+              <button class="rem-action-btn" onclick="executeRemediationStep(4)">Practice</button>
+            </div>
+
+            <div class="rem-step-row pending" id="rem-step-5">
+              <div class="rem-step-index">5</div>
+              <div class="rem-step-body">
+                <div class="rem-step-title">Step 5 — Quick Check</div>
+                <div class="rem-step-desc">Two competency questions to recalculate mastery</div>
+              </div>
+              <button class="rem-action-btn" onclick="executeRemediationStep(5)">Verify</button>
+            </div>
+          </div>
+
+          <div class="remediation-complete-card hidden" id="rem-complete-box">
+            <h4>Remediation Complete! 🌟</h4>
+            <p>Your mastery score has been updated to <strong>84% (Mastered)</strong>.</p>
+            <button class="primary-hero-btn full-btn" onclick="navigateToScreen('screen-progress')">
+              View Updated Progress Dashboard
+            </button>
+          </div>
+        </section>
+
+
+        <!-- ==============================================
+             SCREEN 10: PROGRESS DASHBOARD (3 LAYERS)
+             ============================================== -->
+        <section id="screen-progress" class="journey-screen">
+          <div class="screen-header">
+            <h2 class="header-screen-title">Learning Progress</h2>
+            <div class="header-placeholder"></div>
+          </div>
+
+          <!-- Layer 1: Today -->
+          <div class="section-card">
+            <div class="layer-header">
+              <span class="layer-tag">Layer 1</span>
+              <h3 class="layer-title">Today</h3>
+            </div>
+            
+            <div class="progress-stats-summary">
+              <div class="p-stat-box">
+                <span class="p-stat-val" id="today-goal-val">75%</span>
+                <span class="p-stat-label">Today's Goal</span>
+              </div>
+              <div class="p-stat-box">
+                <span class="p-stat-val">2 / 3</span>
+                <span class="p-stat-label">Lessons</span>
+              </div>
+              <div class="p-stat-box">
+                <span class="p-stat-val">14 / 20</span>
+                <span class="p-stat-label">Practice</span>
+              </div>
+              <div class="p-stat-box">
+                <span class="p-stat-val">42 min</span>
+                <span class="p-stat-label">Study Time</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Layer 2: This Week -->
+          <div class="section-card">
+            <div class="layer-header">
+              <span class="layer-tag">Layer 2</span>
+              <h3 class="layer-title">This Week</h3>
+            </div>
+            <div class="week-subject-list">
+              <div class="week-subject-row">
+                <span class="subject-name">Mathematics</span>
+                <span class="trend-badge green">↑ Improving</span>
+              </div>
+              <div class="week-subject-row">
+                <span class="subject-name">Science</span>
+                <span class="trend-badge blue">✓ Strong</span>
+              </div>
+              <div class="week-subject-row">
+                <span class="subject-name">English</span>
+                <span class="trend-badge indigo">→ Stable</span>
+              </div>
+              <div class="week-subject-row">
+                <span class="subject-name">EVS</span>
+                <span class="trend-badge amber">⚠ Needs Practice</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Layer 3: Subject Progress & Navigation -->
+          <div class="section-card" onclick="navigateToScreen('screen-subject-mastery')">
+            <div class="layer-header">
+              <span class="layer-tag">Layer 3</span>
+              <h3 class="layer-title">Mathematics Mastery</h3>
+              <span class="arrow-indicator">View Competencies ›</span>
+            </div>
+            <div class="domain-bars">
+              <div class="domain-bar-item">
+                <div class="domain-meta"><span>Numbers</span><span>92%</span></div>
+                <div class="domain-track"><div class="domain-fill green" style="width: 92%;"></div></div>
+              </div>
+              <div class="domain-bar-item">
+                <div class="domain-meta"><span>Fractions</span><span id="prog-fractions-val">74%</span></div>
+                <div class="domain-track"><div class="domain-fill blue" id="prog-fractions-fill" style="width: 74%;"></div></div>
+              </div>
+              <div class="domain-bar-item">
+                <div class="domain-meta"><span>Decimals</span><span>51%</span></div>
+                <div class="domain-track"><div class="domain-fill amber" style="width: 51%;"></div></div>
+              </div>
+              <div class="domain-bar-item">
+                <div class="domain-meta"><span>Geometry</span><span>0%</span></div>
+                <div class="domain-track"><div class="domain-fill slate" style="width: 0%;"></div></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="timeline-link-box" onclick="navigateToScreen('screen-learning-history')">
+            <span>📜 View Full Learning History &amp; Timeline</span>
+            <span>›</span>
+          </div>
+        </section>
+
+
+        <!-- ==============================================
+             SCREEN 11: SUBJECT MASTERY TREE
+             ============================================== -->
+        <section id="screen-subject-mastery" class="journey-screen">
+          <div class="screen-header">
+            <button class="back-nav-btn" onclick="navigateToScreen('screen-progress')">‹ Progress</button>
+            <h2 class="header-screen-title">Fractions Competencies</h2>
+            <div class="header-placeholder"></div>
+          </div>
+
+          <div class="competency-tree-card">
+            <div class="tree-root-header">
+              <span class="tree-icon">📐</span>
+              <div>
+                <h3 class="tree-title">Fractions Domain Tree</h3>
+                <span class="tree-sub">NCF Competency Tracking</span>
+              </div>
+            </div>
+
+            <div class="tree-branches" id="competency-branches-container">
+              <div class="branch-item mastered">
+                <div class="branch-dot green"></div>
+                <div class="branch-info">
+                  <div class="branch-title">Identify fractions</div>
+                  <div class="branch-state">Mastered • 94%</div>
+                </div>
+                <span class="branch-tag green">94%</span>
+              </div>
+
+              <div class="branch-item mastered">
+                <div class="branch-dot green"></div>
+                <div class="branch-info">
+                  <div class="branch-title">Equivalent fractions</div>
+                  <div class="branch-state">Mastered • 86%</div>
+                </div>
+                <span class="branch-tag green">86%</span>
+              </div>
+
+              <div class="branch-item proficient" id="branch-compare-fractions">
+                <div class="branch-dot blue"></div>
+                <div class="branch-info">
+                  <div class="branch-title">Compare fractions</div>
+                  <div class="branch-state" id="branch-compare-state">Proficient • 62%</div>
+                </div>
+                <span class="branch-tag blue" id="branch-compare-score">62%</span>
+              </div>
+
+              <div class="branch-item unstarted">
+                <div class="branch-dot slate"></div>
+                <div class="branch-info">
+                  <div class="branch-title">Add fractions</div>
+                  <div class="branch-state">Not Started</div>
+                </div>
+                <span class="branch-tag slate">—</span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+
+        <!-- ==============================================
+             SCREEN 12: LEARNING HISTORY TIMELINE
+             ============================================== -->
+        <section id="screen-learning-history" class="journey-screen">
+          <div class="screen-header">
+            <button class="back-nav-btn" onclick="navigateToScreen('screen-progress')">‹ Progress</button>
+            <h2 class="header-screen-title">Learning Timeline</h2>
+            <div class="header-placeholder"></div>
+          </div>
+
+          <div class="timeline-container">
+            <div class="timeline-group">
+              <span class="timeline-heading">TODAY</span>
+              <div class="timeline-card highlight-card">
+                <div class="t-icon">🏆</div>
+                <div class="t-content">
+                  <div class="t-title">Mastered: Equivalent Fractions</div>
+                  <div class="t-detail">Score improved to 86% • 4 practice sets</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="timeline-group">
+              <span class="timeline-heading">YESTERDAY</span>
+              <div class="timeline-card">
+                <div class="t-icon">📖</div>
+                <div class="t-content">
+                  <div class="t-title">Completed: Fractions Lesson 3</div>
+                  <div class="t-detail">Concept video &amp; notes completed</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="timeline-group">
+              <span class="timeline-heading">MONDAY</span>
+              <div class="timeline-card">
+                <div class="t-icon">📈</div>
+                <div class="t-content">
+                  <div class="t-title">Improved Compare Fractions</div>
+                  <div class="t-detail">54% → 71% growth</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="timeline-group">
+              <span class="timeline-heading">LAST WEEK</span>
+              <div class="timeline-card">
+                <div class="t-icon">🎖️</div>
+                <div class="t-content">
+                  <div class="t-title">Mastered 4 competencies</div>
+                  <div class="t-detail">Numbers &amp; Place Value completed</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+
+        <!-- ==============================================
+             TEACHER INTEGRATION MODAL / OVERLAY
+             ============================================== -->
+        <div id="teacher-modal" class="modal-overlay hidden">
+          <div class="teacher-card-modal">
+            <div class="modal-header">
+              <div class="modal-title-row">
+                <span class="teacher-avatar">👩‍🏫</span>
+                <div>
+                  <h3 class="modal-title">Class 5A — Fractions Telemetry</h3>
+                  <span class="modal-sub">Teacher: Mrs. Kavitha</span>
+                </div>
+              </div>
+              <button class="modal-close-btn" onclick="toggleTeacherView()">✕</button>
+            </div>
+
+            <!-- Distribution Cards -->
+            <div class="teacher-distribution-grid">
+              <div class="t-dist-cell mastered">
+                <span class="t-dist-num">18</span>
+                <span class="t-dist-label">Mastered</span>
+              </div>
+              <div class="t-dist-cell proficient">
+                <span class="t-dist-num">9</span>
+                <span class="t-dist-label">Proficient</span>
+              </div>
+              <div class="t-dist-cell developing">
+                <span class="t-dist-num">6</span>
+                <span class="t-dist-label">Developing</span>
+              </div>
+              <div class="t-dist-cell support">
+                <span class="t-dist-num">3</span>
+                <span class="t-dist-label">Needs Support</span>
+              </div>
+            </div>
+
+            <!-- Attention List -->
+            <div class="attention-list-box">
+              <h4 class="attention-heading">Students Requiring Attention</h4>
+              <div class="attention-item">
+                <div class="att-name">Diya Patel (Roll 3)</div>
+                <div class="att-issue">Mastery: <strong>31%</strong> (Needs Support) • Inverting denominators</div>
+                <span class="att-badge alert">Foundation Assigned</span>
+              </div>
+              <div class="attention-item">
+                <div class="att-name">Aarav Sharma (Roll 2)</div>
+                <div class="att-issue">Mastery: <strong>68%</strong> (Developing) • LCM conversion hesitation</div>
+                <span class="att-badge in-progress">In Remediation</span>
+              </div>
+            </div>
+
+            <div class="academic-pilot-recommendation">
+              <strong>NEXMAXX Academic Pilot Recommendation:</strong><br>
+              75% of class is ready for Adding Fractions. Assign 15-min targeted peer-tutoring group for Diya &amp; Aarav.
+            </div>
+          </div>
+        </div>
+
+      </main>
+
+      <!-- Bottom Tab Navigation (Section 36) -->
+      <nav class="bottom-nav-bar" id="student-bottom-nav">
+        <button class="nav-tab-item active" id="nav-tab-today" onclick="navigateToScreen('screen-today')">
+          <span class="nav-tab-icon">🏠</span>
+          <span class="nav-tab-label">Today</span>
+        </button>
+        <button class="nav-tab-item" id="nav-tab-learn" onclick="navigateToScreen('screen-learning-content')">
+          <span class="nav-tab-icon">📖</span>
+          <span class="nav-tab-label">Learn</span>
+        </button>
+        <button class="nav-tab-item" id="nav-tab-practice" onclick="navigateToScreen('screen-practice')">
+          <span class="nav-tab-icon">✏️</span>
+          <span class="nav-tab-label">Practice</span>
+        </button>
+        <button class="nav-tab-item" id="nav-tab-progress" onclick="navigateToScreen('screen-progress')">
+          <span class="nav-tab-icon">📊</span>
+          <span class="nav-tab-label">Progress</span>
+        </button>
+        <button class="nav-tab-item" id="nav-tab-more" onclick="navigateToScreen('screen-subject-mastery')">
+          <span class="nav-tab-icon">🌟</span>
+          <span class="nav-tab-label">Mastery</span>
+        </button>
+      </nav>
+    </div>
+
+  </div>
+
+  <script src="./app.js"></script>
+</body>
+</html>

@@ -1,6 +1,8 @@
 import { randomUUID } from 'crypto';
 import { supabaseAdmin } from '../../db.js';
 import logger from '../../utils/logger.js';
+import { createImageStorageService } from '../images/imageStorageService.js';
+import { imageProvider } from '../images/imagePolicy.js';
 
 export const ANECDOTE_EVIDENCE_BUCKET = 'anecdote-evidence';
 export const ANECDOTE_EVIDENCE_SIGNED_URL_TTL_SECONDS = 15 * 60;
@@ -70,19 +72,13 @@ export async function uploadAnecdoteEvidence({
     throw new Error('Evidence attachment exceeds 10 MB storage limit');
   }
 
-  await ensureAnecdoteEvidenceBucket(storage);
+  if (imageProvider() !== 'r2' || !String(mimeType).startsWith('image/')) await ensureAnecdoteEvidenceBucket(storage);
   const fileId = randomUUID();
   const ext = extensionForMime(mimeType, originalFileName);
   const storagePath = anecdoteEvidencePath(schoolId, anecdoteId, fileId, ext);
 
-  const { error } = await storage
-    .from(ANECDOTE_EVIDENCE_BUCKET)
-    .upload(storagePath, buffer, {
-      contentType: mimeType || 'application/octet-stream',
-      cacheControl: '31536000',
-      upsert: false,
-    });
-  if (error) throw error;
+  await createImageStorageService({ storage }).upload({ bucket: ANECDOTE_EVIDENCE_BUCKET, path: storagePath,
+    schoolId, bytes: buffer, mimeType: mimeType || 'application/octet-stream', cacheControl: '31536000' });
 
   const url = await getAnecdoteEvidenceSignedUrl({ schoolId, storagePath, storage });
 
@@ -116,18 +112,15 @@ export async function getAnecdoteEvidenceSignedUrl({
   }
 
   const startedAt = Date.now();
-  const { data, error } = await storage
-    .from(ANECDOTE_EVIDENCE_BUCKET)
-    .createSignedUrl(normalizedPath, expiresIn);
-  if (error) throw error;
-  if (!data?.signedUrl) throw new Error('Failed to create evidence attachment signed URL');
+  const signedUrl = await createImageStorageService({ storage }).signedUrl({ bucket: ANECDOTE_EVIDENCE_BUCKET,
+    path: normalizedPath, schoolId, expiresIn });
 
   logger.info({
     schoolId: normalizedSchoolId,
     durationMs: Date.now() - startedAt,
     expiresIn,
   }, 'anecdote_evidence_signed_url_created');
-  return data.signedUrl;
+  return signedUrl;
 }
 
 export async function signAnecdoteEvidenceList(evidence, schoolId, options = {}) {

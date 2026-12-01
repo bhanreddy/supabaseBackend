@@ -1,0 +1,314 @@
+{
+  "schema_version": "1.0.0",
+  "package_key": "science-grade6-inquiry",
+  "package_version": "1.0.0",
+  "school_id": 1,
+  "curriculum": {
+    "code": "CUR-SCI-G6-ILLUSTRATIVE",
+    "name": "Grade 6 General Science (Inquiry-Based) - Illustrative Reference",
+    "description": "Illustrative multi-unit science curriculum demonstrating cross-unit shared competencies, experiments, and outcome tracking.",
+    "academic_year": "2026 - 27",
+    "board_or_framework": "NCERT",
+    "grade": "6",
+    "subject": "Science",
+    "default_language": "en",
+    "intended_release_version": "1.0.0"
+  },
+  "entities": {
+    "nodes": [
+      {
+        "external_key": "UNIT-FOOD-01",
+        "type": "unit",
+        "parent_key": null,
+        "sequence": 1,
+        "title": "Unit 1: Food, Nutrition, and Energy",
+        "description": "Sources of food, components of food, and balanced diet requirements.",
+        "estimated_periods": 18,
+        "metadata": {
+          "discipline": "Life Sciences",
+          "illustrative": true
+        },
+        "source_citation": {
+          "source_key": "NCERT-SCI-G6-TEXT",
+          "source_title": "Science Textbook for Class VI",
+          "publisher_or_author": "NCERT",
+          "locator": "Chapters 1 & 2, pp. 1-20",
+          "provenance_type": "illustrative"
+        }
+      },
+      {
+        "external_key": "CH-FOOD-COMP",
+        "type": "chapter",
+        "parent_key": "UNIT-FOOD-01",
+        "sequence": 1,
+        "title": "Nutrients and Balanced Diet",
+        "description": "Carbohydrates, fats, proteins, vitamins, minerals, and dietary deficiency diseases.",
+        "estimated_periods": 9
+      },
+      {
+        "external_key": "LES-FOOD-TESTS",
+        "type": "lesson",
+        "parent_key": "CH-FOOD-COMP",
+        "sequence": 1,
+        "title": "Testing Food for Starch, Protein, and Fats",
+        "description": "Laboratory reagent tests (Iodine test for starch, Biuret test for protein).",
+        "estimated_periods": 3
+      },
+      {
+        "external_key": "LES-DEFICIENCY",
+        "type": "lesson",
+        "parent_key": "CH-FOOD-COMP",
+        "sequence": 2,
+        "title": "Deficiency Diseases & Balanced Nutrition",
+        "description": "Causes, symptoms, and dietary prevention of scurvy, rickets, and anemia.",
+        "estimated_periods": 2
+      },
+      {
+        "external_key": "UNIT-MAT-02",
+        "type": "unit",
+        "parent_key": null,
+        "sequence": 2,
+        "title": "Unit 2: Matter and Separation of Substances",
+        "description": "Physical properties of materials and separation techniques for mixtures.",
+        "estimated_periods": 20,
+        "metadata": {
+          "discipline": "Physical Sciences",
+          "illustrative": true
+        }
+      },
+      {
+        "external_key": "CH-SEP-TECH",
+        "type": "chapter",
+        "parent_key": "UNIT-MAT-02",
+        "sequence": 1,
+        "title": "Methods of Separation",
+        "description": "Filtration, evaporation, sedimentation, decantation, and sieving.",
+        "estimated_periods": 10
+      },
+      {
+        "external_key": "LES-FILTRATION",
+        "type": "lesson",
+        "parent_key": "CH-SEP-TECH",
+        "sequence": 1,
+        "title": "Filtration and Decantation in the Lab",
+        "description": "Separating insoluble solids from liquids using filter paper and settling.",
+        "estimated_periods": 3
+      },
+      {
+        "external_key": "LES-SOLUBILITY",
+        "type": "lesson",
+        "parent_key": "CH-SEP-TECH",
+        "sequence": 2,
+        "title": "Solubility and Saturated Solutions",
+        "description": "Preparing saturated salt solutions and temperature effects on solubility.",
+        "estimated_periods": 2
+      }
+    ],
+    "competencies": [
+      {
+        "external_key": "COMP-SCI-INQUIRY",
+        "code": "C-SCI-INQ",
+        "name": "Scientific Inquiry & Empirical Investigation",
+        "category": "Scientific Practices",
+        "description": "Formulates scientific questions, designs fair tests, records observations accurately, and draws evidence-based conclusions.",
+        "status": "active",
+        "source_citation": {
+          "source_key": "NCERT-SCI-G6-TEXT",
+          "source_title": "Science Textbook for Class VI",
+          "locator": "Competency Framework, p. ix",
+          "provenance_type": "illustrative"
+        }
+      },
+      {
+        "external_key": "COMP-SCI-OBSERVE",
+        "code": "C-SCI-OBS",
+        "name": "Systematic Observation & Classification",
+        "category": "Scientific Practices",
+        "description": "Classifies substances and phenomena based on observable criteria and empirical patterns.",
+        "status": "active"
+      }
+    ],
+    "learning_outcomes": [
+      {
+        "external_key": "LO-SCI-STARCH",
+        "node_key": "LES-FOOD-TESTS",
+        "competency_key": "COMP-SCI-INQUIRY",
+        "code": "LO-S6-01",
+        "statement": "Conducts iodine reagent tests on potato and rice samples to detect presence of starch.",
+        "domain": "skill",
+        "bloom_level": "apply",
+        "expected_mastery_percentage": 85.0,
+        "measurable": true,
+        "sequence": 1
+      },
+      {
+        "external_key": "LO-SCI-NUTRIENT",
+        "node_key": "LES-DEFICIENCY",
+        "competency_key": "COMP-SCI-OBSERVE",
+        "code": "LO-S6-02",
+        "statement": "Classifies deficiency diseases according to the specific vitamin or mineral missing in diet.",
+        "domain": "understanding",
+        "bloom_level": "understand",
+        "expected_mastery_percentage": 80.0,
+        "measurable": true,
+        "sequence": 2
+      },
+      {
+        "external_key": "LO-SCI-FILTER",
+        "node_key": "LES-FILTRATION",
+        "competency_key": "COMP-SCI-INQUIRY",
+        "code": "LO-S6-03",
+        "statement": "Assembles a funnel filtration apparatus to separate chalk dust from water.",
+        "domain": "skill",
+        "bloom_level": "apply",
+        "expected_mastery_percentage": 85.0,
+        "measurable": true,
+        "sequence": 3
+      },
+      {
+        "external_key": "LO-SCI-SOLUBILITY",
+        "node_key": "LES-SOLUBILITY",
+        "competency_key": "COMP-SCI-OBSERVE",
+        "code": "LO-S6-04",
+        "statement": "Differentiates between soluble and insoluble substances through dissolution trials.",
+        "domain": "knowledge",
+        "bloom_level": "analyze",
+        "expected_mastery_percentage": 80.0,
+        "measurable": true,
+        "sequence": 4
+      }
+    ],
+    "lesson_plans": [
+      {
+        "external_key": "LP-FOOD-TESTS",
+        "lesson_key": "LES-FOOD-TESTS",
+        "title": "Lab: Starch and Protein Food Detectives",
+        "duration_minutes": 50,
+        "teaching_mode": "lab",
+        "introduction": "Present mystery food samples A, B, and C. Ask students how scientists test food without eating it.",
+        "activities": [
+          {
+            "title": "Iodine Starch Test",
+            "duration_minutes": 20,
+            "description": "Add 2 drops of dilute iodine solution to potato slices and bread. Observe blue-black color change.",
+            "activity_type": "lab",
+            "resources_needed": ["Dilute Iodine Solution", "Petri Dishes", "Potato Slices"]
+          },
+          {
+            "title": "Observation Recording & Peer Discussion",
+            "duration_minutes": 15,
+            "description": "Record results in lab journals and compare findings across student groups.",
+            "activity_type": "group",
+            "resources_needed": ["Lab Journals"]
+          }
+        ],
+        "teacher_notes": "Emphasize laboratory safety. Wash hands immediately after handling chemical reagents.",
+        "outcome_keys": ["LO-SCI-STARCH"]
+      },
+      {
+        "external_key": "LP-FILTRATION",
+        "lesson_key": "LES-FILTRATION",
+        "title": "Lab: Clean Water Mission - Filtration & Decantation",
+        "duration_minutes": 45,
+        "teaching_mode": "lab",
+        "activities": [
+          {
+            "title": "Making Muddy Water Clear",
+            "duration_minutes": 25,
+            "description": "Pour mixture of sand and water through folded filter paper cone inside glass funnel.",
+            "activity_type": "lab",
+            "resources_needed": ["Glass Funnels", "Filter Paper", "Beakers"]
+          }
+        ],
+        "outcome_keys": ["LO-SCI-FILTER"]
+      }
+    ],
+    "assessments": [
+      {
+        "external_key": "ASSESS-SCI-DIAG01",
+        "node_key": "UNIT-FOOD-01",
+        "title": "Diagnostic Assessment: Nutrition Knowledge Check",
+        "type": "diagnostic",
+        "delivery_mode": "offline",
+        "total_marks": 10.0,
+        "passing_marks": 6.0,
+        "instructions": "Baseline diagnostic test to measure prior concepts before unit instruction.",
+        "outcome_keys": ["LO-SCI-STARCH", "LO-SCI-NUTRIENT"],
+        "questions": [
+          {
+            "question": "Which color indicates the presence of starch when iodine solution is added?",
+            "type": "mcq",
+            "options": ["Blue-black", "Bright yellow", "Pale pink", "No change"],
+            "correct_answer": "Blue-black",
+            "marks": 2.0,
+            "difficulty": "medium",
+            "sequence": 1,
+            "outcome_keys": ["LO-SCI-STARCH"]
+          },
+          {
+            "question": "Name the deficiency disease caused by prolonged lack of Vitamin C in the diet.",
+            "type": "short_answer",
+            "correct_answer": "Scurvy",
+            "marks": 3.0,
+            "difficulty": "medium",
+            "sequence": 2,
+            "outcome_keys": ["LO-SCI-NUTRIENT"]
+          }
+        ]
+      }
+    ],
+    "resources": [
+      {
+        "external_key": "RES-LAB-SAFETY-GUIDE",
+        "title": "Middle School Science Laboratory Safety Handbook",
+        "description": "Comprehensive safety rules for reagent handling, glassware usage, and emergency protocols.",
+        "resource_type": "pdf",
+        "storage_provider": "external",
+        "external_url": "https://curriculum-assets.example.edu/grade6/science/lab_safety.pdf",
+        "mime_type": "application/pdf",
+        "size_bytes": 2097152,
+        "checksum": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+        "attachments": [
+          {
+            "entity_type": "lesson",
+            "entity_key": "LES-FOOD-TESTS",
+            "purpose": "teacher_guide",
+            "sequence": 1
+          },
+          {
+            "entity_type": "lesson",
+            "entity_key": "LES-FILTRATION",
+            "purpose": "teacher_guide",
+            "sequence": 2
+          }
+        ]
+      }
+    ]
+  },
+  "provenance": [
+    {
+      "source_key": "NCERT-SCI-G6-TEXT",
+      "source_title": "Science Textbook for Class VI",
+      "publisher_or_author": "National Council of Educational Research and Training (NCERT)",
+      "url_or_identifier": "https://ncert.nic.in/textbook.php?fesc1=0-16",
+      "locator": "Chapters 1, 2, and 5",
+      "retrieval_date": "2026-02-10",
+      "checksum": "c4ca4238a0b923820dcc509a6f75849b",
+      "excerpt_or_note": "Middle school science curriculum framework. Note: This package is an illustrative reference implementation.",
+      "provenance_type": "illustrative"
+    }
+  ],
+  "review_metadata": {
+    "reviewer_name": "Middle School Science Panel",
+    "reviewer_role": "Science Education Specialist",
+    "reviewed_at": "2026-09-21T14:30:00Z",
+    "review_notes": "Verified laboratory inquiry progression, cross-unit competency mappings, and outcome alignments.",
+    "checklist": [
+      "NCERT-aligned",
+      "shared_competencies_verified",
+      "lab_safety_referenced",
+      "labeled_illustrative"
+    ],
+    "declared_approval": false
+  }
+}

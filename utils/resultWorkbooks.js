@@ -7,10 +7,12 @@ import {
   marksEntryStatusLabel,
   normalizeAssessmentSubjects,
   selectScoringSubjects,
+  subjectContribution,
   subjectPercentage,
   summarizeStudentMarks,
 } from '../services/marksTotalsService.js';
 import { scienceAlternativeNote } from '../services/scienceSubjectSelection.js';
+import { gradeForCcePercentage } from './cceGrading.js';
 
 const safeNumber = (value) => {
   const number = Number(value);
@@ -20,18 +22,24 @@ const safeNumber = (value) => {
 /** Blank cells stay blank so a missing entry is never read as a zero score. */
 const numericCell = (value) => value == null ? '' : value;
 
-const markValue = (subject, field = 'marks_obtained') => {
+const markValue = (subject, field) => {
   if (!subject?.mark_id) return '';
   if (subject.is_absent) return 'AB';
   return subject[field] == null ? '' : safeNumber(subject[field]);
 };
 
-const gradeValue = (subject) => {
+const subjectPercentageCell = (subject) => {
   if (!subject?.mark_id) return '';
   if (subject.is_absent) return 'AB';
-  const percentage = subjectPercentage(subject.marks_obtained, subject.max_marks);
-  if (percentage == null) return '';
-  return gradeForFinalPercentage(percentage).grade;
+  return numericCell(subjectPercentage(subject.marks_obtained, subject.max_marks));
+};
+
+const completeCgpa = (papers, subjects) => {
+  const contributions = selectScoringSubjects(papers, subjects).subjects
+    .map(subjectContribution).filter((contribution) => contribution.counted);
+  const points = contributions.reduce((sum, { obtained, maximum }) =>
+    sum + gradeForCcePercentage(subjectPercentage(obtained, maximum)).gpa, 0);
+  return Math.round((points / contributions.length) * 100) / 100;
 };
 
 export function classifyMarksResult(papers = [], subjects = []) {
@@ -276,73 +284,91 @@ const classMarksWorksheet = ({
   displayPapers,
   rankingMethod,
   filterLabel,
+  includeSpecialExamSummary = false,
 }) => {
-  const visiblePapers = displayPapers ?? displayAssessmentPapers(papers, students);
+  const visiblePapers = includeSpecialExamSummary ? papers : displayPapers ?? displayAssessmentPapers(papers, students);
+  const gradeForPercentage = includeSpecialExamSummary ? gradeForCcePercentage : gradeForFinalPercentage;
+  const percentageFormat = '0.00"%"';
   const baseColumns = [
     { top: 'S.No.', sub: '', width: 8 },
     { top: 'Student Name', sub: '', width: 28 },
     { top: 'Admission No.', sub: '', width: 16 },
     { top: 'Roll No.', sub: '', width: 10 },
   ];
-  const paperColumns = visiblePapers.flatMap((paper) => {
-    if (paper.assessment_schema === 'component') {
-      return [
-        { top: paper.subject_name, sub: `Participation /${safeNumber(paper.participation_max_marks)}`, key: 'participation_marks', width: 15 },
-        { top: paper.subject_name, sub: `Written /${safeNumber(paper.written_work_max_marks)}`, key: 'written_work_marks', width: 13 },
-        { top: paper.subject_name, sub: `Project /${safeNumber(paper.project_work_max_marks)}`, key: 'project_work_marks', width: 13 },
-        { top: paper.subject_name, sub: `Slip Test /${safeNumber(paper.slip_test_max_marks)}`, key: 'slip_test_marks', width: 13 },
-        { top: paper.subject_name, sub: `Total /${safeNumber(paper.max_marks)}`, key: 'marks_obtained', width: 12 },
-        { top: paper.subject_name, sub: 'Grade', key: 'grade', width: 10 },
-      ];
+  const paperColumnGroups = visiblePapers.map((paper) => {
+    const component = paper.assessment_schema === 'component';
+    const columns = component ? [
+      { sub: `Participation /${safeNumber(paper.participation_max_marks)}`, key: 'participation_marks', width: 15 },
+      { sub: `Written /${safeNumber(paper.written_work_max_marks)}`, key: 'written_work_marks', width: 13 },
+      { sub: `Project /${safeNumber(paper.project_work_max_marks)}`, key: 'project_work_marks', width: 13 },
+      { sub: `Slip Test /${safeNumber(paper.slip_test_max_marks)}`, key: 'slip_test_marks', width: 13 },
+    ] : [];
+    columns.push(
+      { sub: `${component ? 'Total' : 'Marks'} /${safeNumber(paper.max_marks)}`, key: 'marks_obtained', width: 12 },
+      { sub: 'Grade', key: 'grade', width: 10 },
+    );
+    if (includeSpecialExamSummary) {
+      columns.push(
+        { sub: 'Percentage', key: 'percentage', width: 13, format: percentageFormat },
+        { sub: 'GPA', key: 'gpa', width: 8 },
+      );
     }
-    return [
-      { top: paper.subject_name, sub: `Marks /${safeNumber(paper.max_marks)}`, key: 'marks_obtained', width: 12 },
-      { top: paper.subject_name, sub: 'Grade', key: 'grade', width: 10 },
-    ];
+    return columns.map((column) => ({ top: paper.subject_name, ...column }));
   });
   const examMaximum = examMaximumForStudents(papers, students);
-  // Obtained and Maximum are separate numeric columns: a single "Total /300"
-  // header cannot describe a student whose marks are only partly entered.
+  const totalMarks = { sub: includeSpecialExamSummary ? 'Total Marks' : 'Total Obtained', key: 'total_obtained', width: 15 };
+  const totalMaximum = { sub: 'Total Maximum', key: 'total_max', width: 15 };
+  const totalPercentage = {
+    sub: includeSpecialExamSummary ? 'Total Percentage' : 'Percentage',
+    key: 'percentage', width: includeSpecialExamSummary ? 19 : 13, format: percentageFormat,
+  };
   const summaryColumns = [
-    { top: 'Overall', sub: 'Total Obtained', width: 15 },
-    { top: 'Overall', sub: 'Total Maximum', width: 15 },
-    { top: 'Overall', sub: 'Percentage', width: 13 },
-    { top: 'Overall', sub: 'Rank', width: 9 },
-    { top: 'Overall', sub: 'Result', width: 14 },
-    { top: 'Overall', sub: 'Entry Status', width: 24 },
-  ];
-  const allColumns = [...baseColumns, ...paperColumns, ...summaryColumns];
+    ...(includeSpecialExamSummary
+      ? [totalPercentage, totalMarks, totalMaximum, { sub: 'CGPA', key: 'cgpa', width: 10, format: '0.00' }]
+      : [totalMarks, totalMaximum, totalPercentage]),
+    { sub: 'Rank', key: 'rank', width: 9 },
+    { sub: 'Result', key: 'result_status', width: 14 },
+    { sub: 'Entry Status', key: 'entry_status', width: 24 },
+  ].map((column) => ({ top: 'Overall', ...column }));
+  const allColumns = [...baseColumns, ...paperColumnGroups.flat(), ...summaryColumns];
   const topHeader = allColumns.map((column) => column.top);
   const subHeader = allColumns.map((column) => column.sub);
   const dataRows = students.map((student, index) => {
     const subjectByPaper = new Map(normalizeAssessmentSubjects(papers, student.subjects || [])
       .map((subject) => [String(subject.exam_subject_id), subject]));
-    const subjectCells = visiblePapers.flatMap((paper) => {
-      const subject = subjectByPaper.get(String(paper.exam_subject_id));
-      if (paper.assessment_schema === 'component') {
-        return [
-          markValue(subject, 'participation_marks'), markValue(subject, 'written_work_marks'),
-          markValue(subject, 'project_work_marks'), markValue(subject, 'slip_test_marks'),
-          markValue(subject), gradeValue(subject),
-        ];
-      }
-      return [markValue(subject), gradeValue(subject)];
+    const subjectCells = paperColumnGroups.flatMap((columns, paperIndex) => {
+      const subject = subjectByPaper.get(String(visiblePapers[paperIndex].exam_subject_id));
+      const percentage = subjectPercentageCell(subject);
+      const band = typeof percentage === 'number' ? gradeForPercentage(percentage) : null;
+      return columns.map(({ key }) => {
+        if (key === 'grade') return band?.grade ?? percentage;
+        if (key === 'percentage') return percentage;
+        if (key === 'gpa') {
+          if (percentage === 'AB' && subject.max_marks > 0) return gradeForCcePercentage(0).gpa;
+          return band?.gpa ?? '';
+        }
+        return markValue(subject, key);
+      });
     });
     // Recomputed from the shared service rather than trusting the caller, so
     // the workbook can never disagree with the progress report screen.
     const totals = summarizeStudentMarks({ papers, subjects: student.subjects });
+    const summary = {
+      total_obtained: numericCell(totals.total_obtained),
+      total_max: totals.total_max > 0 ? totals.total_max : '',
+      percentage: numericCell(totals.percentage),
+      cgpa: includeSpecialExamSummary && totals.is_complete ? completeCgpa(papers, student.subjects) : '',
+      rank: student.rank ?? '',
+      result_status: student.result_status || '',
+      entry_status: marksEntryStatusLabel(totals, papers.length),
+    };
     return [
       index + 1,
       student.student_name || '',
       student.admission_no || '',
       student.roll_number ?? '',
       ...subjectCells,
-      numericCell(totals.total_obtained),
-      totals.total_max > 0 ? totals.total_max : '',
-      numericCell(totals.percentage),
-      student.rank ?? '',
-      student.result_status || '',
-      marksEntryStatusLabel(totals, papers.length),
+      ...summaryColumns.map(({ key }) => summary[key]),
     ];
   });
   const rankingLabel = {
@@ -366,8 +392,8 @@ const classMarksWorksheet = ({
     merges.push({ s: { r: 5, c: col }, e: { r: 6, c: col } });
   }
   let paperStart = baseColumns.length;
-  for (const paper of visiblePapers) {
-    const width = paper.assessment_schema === 'component' ? 6 : 2;
+  for (const columns of paperColumnGroups) {
+    const width = columns.length;
     merges.push({ s: { r: 5, c: paperStart }, e: { r: 5, c: paperStart + width - 1 } });
     paperStart += width;
   }
@@ -393,13 +419,13 @@ const classMarksWorksheet = ({
       if (worksheet[address]) worksheet[address].s = headerStyle;
     }
   }
-  const percentageColumn = allColumns.findIndex((column) =>
-    column.top === 'Overall' && column.sub === 'Percentage',
-  );
-  for (let row = 7; row < dataRows.length + 7; row += 1) {
-    const address = XLSX.utils.encode_cell({ r: row, c: percentageColumn });
-    if (worksheet[address]) worksheet[address].z = '0.00"%"';
-  }
+  allColumns.forEach(({ format }, col) => {
+    if (!format) return;
+    for (let row = 7; row < dataRows.length + 7; row += 1) {
+      const cell = worksheet[XLSX.utils.encode_cell({ r: row, c: col })];
+      if (cell?.t === 'n') cell.z = format;
+    }
+  });
   return worksheet;
 };
 
@@ -478,6 +504,7 @@ export function buildSchoolMarksWorkbook({
       students: section.students,
       rankingMethod,
       filterLabel,
+      includeSpecialExamSummary: exam?.exam_type === 'special',
     });
     XLSX.utils.book_append_sheet(workbook, worksheet, sheetName);
   }

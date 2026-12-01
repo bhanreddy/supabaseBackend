@@ -1,8 +1,9 @@
 import sharp from 'sharp';
 import { randomUUID } from 'crypto';
-import { supabaseAdmin } from '../../db.js';
 import { ensureSchoolWebsiteBucket, SCHOOL_WEBSITE_BUCKET } from '../../utils/websiteGalleryStorage.js';
 import logger from '../../utils/logger.js';
+import { imageStorage } from '../images/imageStorageService.js';
+import { imageProvider } from '../images/imagePolicy.js';
 
 export const MAX_CONTENT_IMAGE_BYTES = 10 * 1024 * 1024; // 10MB
 export const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
@@ -39,7 +40,7 @@ export async function processContentImage(buffer, mimeType) {
  * Upload an image and its thumbnail to Supabase Storage under the school's tenant directory.
  */
 export async function uploadContentMedia({ schoolId, buffer, mimeType, caption = null }) {
-  await ensureSchoolWebsiteBucket();
+  if (imageProvider() !== 'r2') await ensureSchoolWebsiteBucket();
   const mediaId = randomUUID();
   const { fullJpegBuffer, thumbJpegBuffer } = await processContentImage(buffer, mimeType);
 
@@ -47,39 +48,22 @@ export async function uploadContentMedia({ schoolId, buffer, mimeType, caption =
   const thumbStoragePath = `${schoolId}/content/${mediaId}_thumb.jpg`;
 
   // Upload full image
-  const { error: fullErr } = await supabaseAdmin.storage
-    .from(SCHOOL_WEBSITE_BUCKET)
-    .upload(fullStoragePath, fullJpegBuffer, {
-      contentType: 'image/jpeg',
-      cacheControl: '31536000',
-      upsert: false,
-    });
-  if (fullErr) {
-    logger.error({ fullErr, schoolId }, 'Failed to upload full content image to storage');
-    throw fullErr;
-  }
+  const full = await imageStorage.upload({ bucket: SCHOOL_WEBSITE_BUCKET, path: fullStoragePath, schoolId,
+    bytes: fullJpegBuffer, mimeType: 'image/jpeg', cacheControl: '31536000' });
 
   // Upload thumbnail
-  const { error: thumbErr } = await supabaseAdmin.storage
-    .from(SCHOOL_WEBSITE_BUCKET)
-    .upload(thumbStoragePath, thumbJpegBuffer, {
-      contentType: 'image/jpeg',
-      cacheControl: '31536000',
-      upsert: false,
-    });
-  if (thumbErr) {
-    logger.error({ thumbErr, schoolId }, 'Failed to upload thumbnail to storage');
-    // Continue if full image succeeded
-  }
-
-  const { data: fullUrlData } = supabaseAdmin.storage.from(SCHOOL_WEBSITE_BUCKET).getPublicUrl(fullStoragePath);
-  const { data: thumbUrlData } = supabaseAdmin.storage.from(SCHOOL_WEBSITE_BUCKET).getPublicUrl(thumbStoragePath);
+  let thumbnailUrl = full.url;
+  try {
+    const thumb = await imageStorage.upload({ bucket: SCHOOL_WEBSITE_BUCKET, path: thumbStoragePath, schoolId,
+      bytes: thumbJpegBuffer, mimeType: 'image/jpeg', cacheControl: '31536000' });
+    thumbnailUrl = thumb.url;
+  } catch (err) { logger.warn({ code: err.code, schoolId }, 'Thumbnail unavailable; returning full image'); }
 
   return {
     mediaId,
-    url: fullUrlData.publicUrl,
+    url: full.url,
     storagePath: fullStoragePath,
-    thumbnailUrl: thumbUrlData?.publicUrl || fullUrlData.publicUrl,
+    thumbnailUrl,
     caption,
   };
 }
@@ -92,7 +76,7 @@ export async function deleteContentMedia(storagePath) {
   try {
     await ensureSchoolWebsiteBucket();
     const thumbPath = storagePath.replace(/\.jpg$/, '_thumb.jpg');
-    await supabaseAdmin.storage.from(SCHOOL_WEBSITE_BUCKET).remove([storagePath, thumbPath]);
+    await imageStorage.remove({ bucket: SCHOOL_WEBSITE_BUCKET, paths: [storagePath, thumbPath], schoolId: storagePath.split('/')[0] });
   } catch (err) {
     logger.warn({ err: err.message, storagePath }, 'Error removing content media from storage');
   }

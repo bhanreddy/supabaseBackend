@@ -1,6 +1,8 @@
 import sql, { supabaseAdmin } from '../db.js';
 import logger from '../utils/logger.js';
 import { httpError, sha256Buffer, validateAdmissionUpload } from './admissionHelpers.js';
+import { imageStorage } from './images/imageStorageService.js';
+import { imageProvider } from './images/imagePolicy.js';
 
 export const ADMISSION_DOC_BUCKET = 'admission-documents';
 let ensureBucketPromise = null;
@@ -84,7 +86,7 @@ export async function saveUploadedDocument(schoolId, applicationId, {
     maxSizeMb: req?.max_size_mb,
   });
 
-  await ensureAdmissionDocumentBucket();
+  if (imageProvider() !== 'r2' || !validated.mimeType.startsWith('image/')) await ensureAdmissionDocumentBucket();
 
   const fileHash = sha256Buffer(fileBuffer);
 
@@ -107,7 +109,11 @@ export async function saveUploadedDocument(schoolId, applicationId, {
   const storagePath = `${schoolId}/${applicationId}/${documentType}_${Date.now()}_${sanitizedName}`;
 
   let publicUrl = '';
-  try {
+  if (imageProvider() === 'r2' && validated.mimeType.startsWith('image/')) {
+    await imageStorage.upload({ bucket: ADMISSION_DOC_BUCKET, path: storagePath, schoolId,
+      bytes: fileBuffer, mimeType: validated.mimeType, upsert: true });
+    publicUrl = storagePath;
+  } else try {
     const { error: uploadErr } = await supabaseAdmin.storage
       .from(ADMISSION_DOC_BUCKET)
       .upload(storagePath, fileBuffer, {
@@ -264,7 +270,7 @@ export async function getApplicationDocumentsWithChecklist(schoolId, application
     ORDER BY created_at ASC
   `;
 
-  const signedDocs = await Promise.all(uploadedDocs.map((doc) => attachSignedDocumentUrl(doc)));
+  const signedDocs = await Promise.all(uploadedDocs.map((doc) => attachSignedDocumentUrl(doc, schoolId)));
   const docMap = new Map(signedDocs.map((d) => [d.document_type, d]));
 
   const checklist = requirements.map((req) => {
@@ -296,17 +302,16 @@ export async function getApplicationDocumentsWithChecklist(schoolId, application
   };
 }
 
-async function attachSignedDocumentUrl(doc) {
+async function attachSignedDocumentUrl(doc, schoolId) {
   if (!doc) return doc;
   const path = doc.storage_path || (doc.file_url && !String(doc.file_url).startsWith('http') && !String(doc.file_url).startsWith('/') ? doc.file_url : null);
   if (!path) return doc;
   try {
-    const { data } = await supabaseAdmin.storage.from(ADMISSION_DOC_BUCKET).createSignedUrl(path, 60 * 60);
-    if (data?.signedUrl) {
-      return { ...doc, file_url: data.signedUrl };
-    }
+    const signedUrl = await imageStorage.signedUrl({ bucket: ADMISSION_DOC_BUCKET, path, schoolId, expiresIn: 60 * 60 });
+    return { ...doc, file_url: signedUrl };
   } catch {
-    // keep stored url
+    // Never expose a private storage key as if it were a usable URL.
+    return { ...doc, file_url: null };
   }
   return doc;
 }

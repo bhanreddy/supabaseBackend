@@ -52,6 +52,7 @@ export async function executePgRestore({
   targetDatabaseUrl,
   dumpFilePath,
   pgRestorePath = config.pgRestorePath || 'pg_restore',
+  spawnImpl = spawn,
 }) {
   const params = parseConnectionParams(targetDatabaseUrl);
   const startTime = Date.now();
@@ -76,7 +77,7 @@ export async function executePgRestore({
   ];
 
   return new Promise((resolve, reject) => {
-    const child = spawn(pgRestorePath, args, {
+    const child = spawnImpl(pgRestorePath, args, {
       env,
       stdio: ['ignore', 'pipe', 'pipe'],
       timeout: 3600000,
@@ -92,11 +93,11 @@ export async function executePgRestore({
       reject(new Error(`Failed to spawn pg_restore: ${err.message}`));
     });
 
-    child.on('close', (code) => {
+    child.on('close', (code, signal) => {
       const durationSeconds = Math.round((Date.now() - startTime) / 1000);
-      // pg_restore returns 0 on total success, or 1 on warnings (like non-fatal drop errors), >1 on errors
-      if (code > 1) {
-        return reject(new Error(`pg_restore failed with exit code ${code}. Stderr: ${stderrData.trim()}`));
+      // Exit 1 means one or more restore errors. Partial restore is not success.
+      if (code !== 0 || signal) {
+        return reject(new Error(`pg_restore failed with exit code ${code}${signal ? ` (${signal})` : ''}. Stderr: ${stderrData.trim()}`));
       }
       resolve({ exitCode: code, durationSeconds });
     });

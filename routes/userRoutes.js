@@ -3,7 +3,7 @@ import sql, { supabaseAdmin } from '../db.js';
 import { identifyUser, requirePermission, requireAuth } from '../middleware/auth.js';
 import { singleAvatarUpload, handleAvatarMulterError } from '../middleware/avatarUpload.js';
 import { normalizeAvatar } from '../utils/avatarImage.js';
-import { uploadAvatar, removeAvatar } from '../utils/avatarStorage.js';
+import { profilePhotos } from '../services/profilePhotoService.js';
 import { sendSuccess } from '../utils/apiResponse.js';
 import {
   assertSchoolEmailAvailable,
@@ -346,7 +346,7 @@ async function parentProfilePhotoBlocked(req, res) {
  * Parent-portal accounts are refused unless the school setting is enabled.
  *
  * Multipart form field: "photo". The server re-encodes to a square JPEG in the
- * 50–100 KB band, upserts it to the public `avatars` bucket at a stable path,
+ * 50–100 KB band, stores it through the configured avatar provider,
  * and writes the resulting URL to persons.photo_url.
  */
 router.patch('/me/photo', singleAvatarUpload, handleAvatarMulterError, async (req, res) => {
@@ -360,25 +360,14 @@ router.patch('/me/photo', singleAvatarUpload, handleAvatarMulterError, async (re
 
   try {
     const { buffer } = await normalizeAvatar(req.file.buffer);
-    const photoUrl = await uploadAvatar(req.schoolId, req.user.person_id, buffer);
+    const photoUrl = await profilePhotos.replace(req.schoolId, req.user.person_id, buffer);
 
-    const [updated] = await sql`
-            UPDATE persons
-            SET photo_url = ${photoUrl}, updated_at = now()
-            WHERE id = ${req.user.person_id} AND school_id = ${req.schoolId}
-            RETURNING id, photo_url
-        `;
-
-    if (!updated) {
-      return res.status(404).json({ error: 'Profile not found' });
-    }
-
-    return sendSuccess(res, req.schoolId, { message: 'Profile picture updated', photo_url: updated.photo_url });
+    return sendSuccess(res, req.schoolId, { message: 'Profile picture updated', photo_url: photoUrl });
   } catch (error) {
     if (/not a valid image/i.test(error?.message || '')) {
       return res.status(400).json({ error: 'The uploaded file is not a valid image.' });
     }
-    return res.status(500).json({ error: 'Failed to update profile picture' });
+    return res.status(error.statusCode || 500).json({ error: error.statusCode ? error.message : 'Failed to update profile picture' });
   }
 });
 
@@ -393,22 +382,11 @@ router.delete('/me/photo', async (req, res) => {
   if (await parentProfilePhotoBlocked(req, res)) return;
 
   try {
-    await removeAvatar(req.schoolId, req.user.person_id).catch(() => {});
-
-    const [updated] = await sql`
-            UPDATE persons
-            SET photo_url = NULL, updated_at = now()
-            WHERE id = ${req.user.person_id} AND school_id = ${req.schoolId}
-            RETURNING id
-        `;
-
-    if (!updated) {
-      return res.status(404).json({ error: 'Profile not found' });
-    }
+    await profilePhotos.remove(req.schoolId, req.user.person_id);
 
     return sendSuccess(res, req.schoolId, { message: 'Profile picture removed', photo_url: null });
   } catch (error) {
-    return res.status(500).json({ error: 'Failed to remove profile picture' });
+    return res.status(error.statusCode || 500).json({ error: error.statusCode ? error.message : 'Failed to remove profile picture' });
   }
 });
 

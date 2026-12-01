@@ -1,3 +1,4 @@
+import { isHalfDayOnDate } from './leaveDuration.js';
 /**
  * Teacher salary calculation, version teacher-salary-v1.
  * Pure function: the same input always reproduces the same payslip.
@@ -660,7 +661,7 @@ export function calculateTeacherSalary(input) {
   const casualDays = dayRows.filter((day) => day.category === 'casual_leave');
   let casualQuantity = ZERO;
   for (const day of casualDays) {
-    casualQuantity = add(casualQuantity, day.leave?.halfDay ? fromDecimal('0.5') : ONE);
+    casualQuantity = add(casualQuantity, isHalfDayOnDate(day.leave || {}, day.date) ? fromDecimal('0.5') : ONE);
   }
   const paidCl = minRat(casualQuantity, cl.days);
   const excessCl = maxRat(ZERO, sub(casualQuantity, cl.days));
@@ -685,8 +686,8 @@ export function calculateTeacherSalary(input) {
     if (day.inEmployment && day.category !== 'official_holiday' && day.category !== 'weekly_off' && day.category !== 'not_applicable') {
       scheduled += 1;
     }
-    if (day.category === 'other_paid_leave') otherPaid = add(otherPaid, day.leave?.halfDay ? fromDecimal('0.5') : ONE);
-    if (day.category === 'unpaid_leave') unpaidLeave = add(unpaidLeave, day.leave?.halfDay ? fromDecimal('0.5') : ONE);
+    if (day.category === 'other_paid_leave') otherPaid = add(otherPaid, isHalfDayOnDate(day.leave || {}, day.date) ? fromDecimal('0.5') : ONE);
+    if (day.category === 'unpaid_leave') unpaidLeave = add(unpaidLeave, isHalfDayOnDate(day.leave || {}, day.date) ? fromDecimal('0.5') : ONE);
     if (day.category === 'full_day_absence') fullDayAbsences = add(fullDayAbsences, ONE);
     if (day.category === 'half_day_absence') halfDayAbsences = add(halfDayAbsences, fromDecimal('0.5'));
     if (day.category === 'missing_attendance') missingDates.push(day.date);
@@ -702,7 +703,7 @@ export function calculateTeacherSalary(input) {
     .reduce((sum, day) => add(sum, day.perDay), ZERO);
   const unpaidLeaveAmount = dayRows
     .filter((day) => day.category === 'unpaid_leave')
-    .reduce((sum, day) => add(sum, day.leave?.halfDay ? mul(day.perDay, fromDecimal('0.5')) : day.perDay), ZERO);
+    .reduce((sum, day) => add(sum, isHalfDayOnDate(day.leave || {}, day.date) ? mul(day.perDay, fromDecimal('0.5')) : day.perDay), ZERO);
   let excessClAmount = ZERO;
   if (isPositive(unpaidFromExcessCl) && casualDays.length > 0) {
     const rate = casualDays[casualDays.length - 1].perDay;

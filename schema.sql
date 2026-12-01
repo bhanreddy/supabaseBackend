@@ -2871,6 +2871,10 @@ ALTER TABLE schools ADD COLUMN IF NOT EXISTS accounts_staff_creation_enabled BOO
 ALTER TABLE schools ADD COLUMN IF NOT EXISTS partial_fee_payment_enabled BOOLEAN NOT NULL DEFAULT true;
 -- PaperForge access gate (additive, production-safe, default disabled)
 ALTER TABLE schools ADD COLUMN IF NOT EXISTS pf_enabled BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE schools ADD COLUMN IF NOT EXISTS crm_correlation_key TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS schools_crm_correlation_key_uidx
+  ON schools (crm_correlation_key)
+  WHERE crm_correlation_key IS NOT NULL;
 
 -- Internal, transaction-safe receipt number state. Each school owns one row.
 CREATE TABLE IF NOT EXISTS receipt_number_counters (
@@ -4721,10 +4725,18 @@ CREATE TABLE IF NOT EXISTS leave_applications (
     review_remarks_te TEXT,
     payroll_treatment TEXT CHECK (payroll_treatment IS NULL OR payroll_treatment IN ('PAID_CL', 'PAID_LEAVE', 'UNPAID')),
     half_day BOOLEAN NOT NULL DEFAULT false,
+    half_day_date DATE,
+    half_day_period TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     CONSTRAINT chk_leave_dates CHECK (end_date >= start_date),
-    CONSTRAINT chk_leave_half_day_single_date CHECK (half_day = false OR start_date = end_date),
+    CONSTRAINT chk_leave_half_day_details CHECK (
+      (half_day = false AND half_day_date IS NULL AND half_day_period IS NULL)
+      OR (half_day = true AND half_day_date IS NOT NULL
+          AND half_day_date BETWEEN start_date AND end_date AND half_day_period IS NOT NULL
+          AND (half_day_period IN ('morning', 'afternoon')
+               OR (half_day_period = 'unspecified' AND start_date = end_date)))
+    ),
     school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE CASCADE
 );
 
@@ -8379,3 +8391,21 @@ CREATE INDEX IF NOT EXISTS idx_student_fees_recovery_due
   ON public.student_fees (school_id, due_date, id)
   WHERE deleted_at IS NULL AND status <> 'waived'
     AND GREATEST(amount_due - discount - amount_paid, 0) > 0;
+
+-- Versioned R2 avatar cleanup (20260930_avatar_r2_cleanup.sql).
+CREATE TABLE IF NOT EXISTS avatar_object_cleanup (
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  school_id integer NOT NULL REFERENCES schools(id),
+  person_id uuid NOT NULL,
+  photo_url text NOT NULL UNIQUE,
+  reason text NOT NULL,
+  due_at timestamptz NOT NULL,
+  attempts integer NOT NULL DEFAULT 0,
+  last_error text,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS avatar_object_cleanup_due_idx ON avatar_object_cleanup(due_at, id);
+ALTER TABLE avatar_object_cleanup ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON avatar_object_cleanup FROM PUBLIC, anon, authenticated;
+GRANT ALL ON avatar_object_cleanup TO service_role;
+GRANT USAGE, SELECT ON SEQUENCE avatar_object_cleanup_id_seq TO service_role;

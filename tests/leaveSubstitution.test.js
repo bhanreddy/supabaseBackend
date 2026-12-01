@@ -1,4 +1,6 @@
-import test from 'node:test';
+import test, { mock } from 'node:test';
+mock.module('../db.js', { defaultExport: async () => [] });
+mock.module('../services/notificationService.js', { namedExports: { sendNotificationToUsers: async () => {} } });
 import assert from 'node:assert/strict';
 import { rankSubstitutionCandidates } from '../services/substitutionRankingService.js';
 
@@ -76,7 +78,6 @@ test('handleStaffLeaveApproved validates input parameters and applicant staff ex
   assert.equal(res1.reason, 'INVALID_PARAMS');
 
   // Case 2: Applicant staff not found (mock DB returns empty array for user staff lookup)
-  const mockDb = async () => [];
   const res2 = await handleStaffLeaveApproved({
     schoolId: 999,
     leaveId: '00000000-0000-0000-0000-000000000001',
@@ -84,7 +85,7 @@ test('handleStaffLeaveApproved validates input parameters and applicant staff ex
     startDate: '2026-09-08',
     endDate: '2026-09-09',
   });
-  // Since db.js is imported directly in leaveSubstitutionService, passing a non-existent ID yields STAFF_NOT_FOUND
+  // The isolated database double returns no matching staff.
   assert.equal(res2.success, false);
   assert.equal(res2.reason, 'STAFF_NOT_FOUND');
 });

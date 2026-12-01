@@ -1,0 +1,9 @@
+{
+  "name": "schoolims-avatars",
+  "main": "avatar-worker.js",
+  "compatibility_date": "2026-09-30",
+  "workers_dev": true,
+  "account_id": "a8cafe576c35cf0f08efd22b81e39f6c",
+  "vars": { "AVATAR_PREFIX": "production/nexmaxx/avatars", "IMAGE_PREFIX": "production/nexmaxx/images" },
+  "r2_buckets": [{ "binding": "AVATARS", "bucket_name": "sims" }]
+}

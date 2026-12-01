@@ -6,6 +6,7 @@ import { assessmentPrintSubjects } from '../services/assessmentPrintMarksService
 import { resolveFormativePrintPapers } from '../services/assessmentPrintPapersService.js';
 import { registerColumnWidths } from './assessmentPrintColumnLayout.js';
 import { componentMaximumsFromRow } from './componentMaximums.js';
+import { gradeForCcePercentage } from './cceGrading.js';
 
 const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
@@ -14,14 +15,8 @@ const round = (value, digits = 2) => Number(Number(value).toFixed(digits));
 const display = (value) => value == null ? '—' : escapeHtml(typeof value === 'number'
   || (typeof value === 'string' && /^-?\d+(?:\.\d+)?$/.test(value)) ? round(value) : value);
 
-// The photographed registers include A2. Keep this print policy separate from
-// the application's existing result calculation policy.
 export function sampleAssessmentGrade(percentage) {
-  if (percentage == null) return null;
-  return [
-    [91, 'A1'], [81, 'A2'], [71, 'B1'], [61, 'B2'],
-    [51, 'C1'], [41, 'C2'], [35, 'D1'], [0, 'D2'],
-  ].find(([minimum]) => percentage >= minimum)?.[1] ?? 'D2';
+  return gradeForCcePercentage(percentage)?.grade ?? null;
 }
 
 // Component samples assign 10 for a 20% contribution above 19, 9 above 17,
@@ -33,8 +28,7 @@ export function sampleComponentGradePoint(percentage) {
 }
 
 export function sampleSummativeGradePoint(percentage) {
-  const grade = sampleAssessmentGrade(percentage);
-  return grade == null ? null : { A1: 10, A2: 9, B1: 8, B2: 7, C1: 6, C2: 5, D1: 4, D2: 3 }[grade];
+  return gradeForCcePercentage(percentage)?.gpa ?? null;
 }
 
 function subjectKind(name) {

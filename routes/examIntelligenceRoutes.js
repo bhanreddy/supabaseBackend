@@ -4,6 +4,7 @@ import sql from '../db.js';
 import { requireAuth, requirePermission } from '../middleware/auth.js';
 import { sendSuccess } from '../utils/apiResponse.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
+import { CALCULATION_VERSION } from '../services/examIntelligenceModel.js';
 import * as service from '../services/examIntelligenceService.js';
 export function createExamIntelligenceRouter(db = sql) {
   const router = express.Router();
@@ -63,7 +64,7 @@ export function createExamIntelligenceRouter(db = sql) {
     if (!(await service.capabilities(req.schoolId, tx)).enabled) throw service.failure('Exam Intelligence pilot is disabled for this school', 409);
   };
   const audit = async (req, action) => db`INSERT INTO audit_logs(school_id,user_id,action,entity,entity_id,details) VALUES(${req.schoolId},${user(req)},${action},'exam_intelligence',${req.query.exam_id || req.params.id || null},${db.json({
-    calculation_version: 'exam-intelligence/1.0.0',
+    calculation_version: CALCULATION_VERSION,
     request_id: req.requestId || null
   })})`;
   const read = (path, fn) => router.get(path, track(async (req, res) => {

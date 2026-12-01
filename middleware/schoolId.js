@@ -11,10 +11,15 @@
  */
 const JWT_SCHOOL_ID_PATHS = [
   /^\/api\/v1\/results\/(?:exam-intelligence|exam-analytics)(?:\/.*)?$/i,
+  /^\/api\/v1\/media(?:\/.*)?$/i,
   // Transport is an authenticated, tenant-bound domain.  A build-time client
   // school_id is not an authorization boundary and must never select data.
   // Keep this broad rule before the legacy transport exceptions below so every
   // current and future transport endpoint inherits the same contract.
+  /^\/api\/v1\/curriculum\/published(?:\/.*)?$/i,
+  /^\/api\/v1\/curriculum\/import(?:\/.*)?$/i,
+  /^\/api\/v1\/curriculum\/analytics(?:\/.*)?$/i,
+  /^\/api\/v1\/sync(?:\/.*)?$/i,
   /^\/api\/v1\/transport(?:\/.*)?$/i,
   /^\/api\/v1\/calendar(?:\/.*)?$/i,
   // Hall-ticket fee eligibility and batch history are always scoped to the
@@ -72,11 +77,7 @@ const JWT_SCHOOL_ID_PATHS = [
   /^\/api\/v1\/schools\/[^/]+\/profile\/?$/i,
   // PaperForge gateway: identity (school_id + user_id) is derived server-side
   // from the verified JWT, never from client query/body.
-  /^\/api\/v1\/paperforge\/ingest\/?$/i,
-  /^\/api\/v1\/paperforge\/ingest\/[^/]+\/?$/i,
-  /^\/api\/v1\/paperforge\/health\/?$/i,
-  /^\/api\/v1\/paperforge\/generate\/?$/i,
-  /^\/api\/v1\/paperforge\/export\/[^/]+\/?$/i,
+  /^\/api\/v1\/paperforge(?:\/.*)?$/i,
   // Payment Gateway (Phase 2): school_id MUST come from the JWT, never from the
   // client. These must be added in the same change that introduces the routes so
   // there is never a window where the route trusts a client-supplied school_id.
@@ -142,6 +143,7 @@ const JWT_SCHOOL_ID_PATHS = [
 ];
 
 const OPTIONAL_SCHOOL_ID_PATHS = [
+  /^\/api\/v1\/curriculum\/authoring(?:\/.*)?$/i,
   /^\/api\/v1\/app\/version-check\/?$/i,
   // Public Certificate Verification (Phase 11C + Event Certs)
   /^\/api\/v1\/certificates\/verify(?:\/.*)?$/i,
@@ -158,6 +160,9 @@ const OPTIONAL_SCHOOL_ID_PATHS = [
   // Unread-count badges (Phase 4a): same batch-of-tokens model as register-multi —
   // identity (incl. schoolId) is derived per access token in the handler.
   /^\/api\/v1\/notifications\/unread-counts\/?$/i,
+  // Student Learning Journey prototype endpoints resolve tenant internally
+  /^\/api\/v1\/student(?:\/.*)?$/i,
+  /^\/prototype(?:\/.*)?$/i,
 ];
 
 function pathUsesJwtSchoolId(req) {

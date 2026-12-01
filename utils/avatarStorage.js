@@ -75,8 +75,7 @@ export async function uploadAvatar(schoolId, personId, jpegBuffer) {
 
 /** Remove a user's avatar object (best-effort — used by DELETE /users/me/photo). */
 export async function removeAvatar(schoolId, personId) {
-  await ensureAvatarBucket();
-  const path = avatarObjectPath(schoolId, personId);
-  const { error } = await supabaseAdmin.storage.from(AVATAR_BUCKET).remove([path]);
-  if (error && !/not found/i.test(error.message || '')) throw error;
+  // Retain legacy bytes for old clients and migration rollback. The profile
+  // service clears references; source retirement is a separate reviewed release.
+  return { removed: 0, retained: 1, path: avatarObjectPath(schoolId, personId) };
 }

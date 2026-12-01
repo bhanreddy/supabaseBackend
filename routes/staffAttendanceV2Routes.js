@@ -1,3 +1,5 @@
+import { readAttendanceReceipt } from '../services/attendanceReceiptService.js';
+import { selfAttendanceAccess, requireAttendanceDeviceProof } from '../middleware/selfAttendance.js';
 import { readStaffDevicePublicKey } from '../utils/staffDeviceHeaders.js';
 import express from 'express';
 import sql from '../db.js';
@@ -64,10 +66,10 @@ function sendAdminAttendanceError(res, err) {
  * POST /attendance/v2/challenge
  * Request a single-use attendance challenge for check-in or check-out.
  */
-router.post('/challenge', requireAuth, asyncHandler(async (req, res) => {
+router.post('/challenge', requireAuth, selfAttendanceAccess(), requireAttendanceDeviceProof, asyncHandler(async (req, res) => {
   const staff = await resolveAuthenticatedStaff(req);
   if (!staff) {
-    return res.status(403).json({ error: 'Staff profile not found for this user in this school' });
+    return res.status(403).json({ error: 'Ask an administrator to complete your staff profile.', code: 'STAFF_PROFILE_REQUIRED' });
   }
 
   const { action } = req.body || {};
@@ -103,10 +105,10 @@ router.post('/challenge', requireAuth, asyncHandler(async (req, res) => {
  * POST /attendance/v2/verify
  * Submit signed canonical attendance payload and location evidence.
  */
-router.post('/verify', requireAuth, asyncHandler(async (req, res) => {
+router.post('/verify', requireAuth, selfAttendanceAccess(), requireAttendanceDeviceProof, asyncHandler(async (req, res) => {
   const staff = await resolveAuthenticatedStaff(req);
   if (!staff) {
-    return res.status(403).json({ error: 'Staff profile not found for this user in this school' });
+    return res.status(403).json({ error: 'Ask an administrator to complete your staff profile.', code: 'STAFF_PROFILE_REQUIRED' });
   }
 
   const { challenge_id, payload, signature, idempotency_key } = req.body || {};
@@ -185,10 +187,20 @@ router.post('/verify', requireAuth, asyncHandler(async (req, res) => {
  * GET /attendance/v2/status/today
  * Real-time authoritative status contract consumed by dashboard quick action and attendance screen.
  */
-router.get('/status/today', requireAuth, asyncHandler(async (req, res) => {
+router.get('/receipt/:idempotencyKey', requireAuth, selfAttendanceAccess(), asyncHandler(async (req, res) => {
+  const uuid = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+  if (!uuid.test(req.params.idempotencyKey) || typeof req.query.challenge_id !== 'string' || !uuid.test(req.query.challenge_id)) {
+    return res.status(400).json({ error: 'A valid operation and challenge identifier are required.', code: 'INVALID_RECEIPT_REQUEST' });
+  }
+  const staff = await resolveAuthenticatedStaff(req);
+  if (!staff) return res.status(404).json({ error: 'Ask an administrator to complete your staff profile.', code: 'STAFF_PROFILE_REQUIRED' });
+  return sendSuccess(res, req.schoolId, await readAttendanceReceipt(req.schoolId, staff.id, req.params.idempotencyKey, req.query.challenge_id));
+}));
+
+router.get('/status/today', requireAuth, selfAttendanceAccess({ delegatedRead: true }), asyncHandler(async (req, res) => {
   const staff = await resolveAuthenticatedStaff(req);
   if (!staff) {
-    return res.status(404).json({ error: 'Staff profile not found' });
+    return res.status(404).json({ error: 'Ask an administrator to complete your staff profile.', code: 'STAFF_PROFILE_REQUIRED' });
   }
 
   const status = await getAuthoritativeTodayAttendance(
@@ -204,10 +216,10 @@ router.get('/status/today', requireAuth, asyncHandler(async (req, res) => {
  * POST /attendance/v2/exceptions
  * Submit exception request for approval by school administration.
  */
-router.post('/exceptions', requireAuth, asyncHandler(async (req, res) => {
+router.post('/exceptions', requireAuth, selfAttendanceAccess(), asyncHandler(async (req, res) => {
   const staff = await resolveAuthenticatedStaff(req);
   if (!staff) {
-    return res.status(403).json({ error: 'Staff profile not found' });
+    return res.status(403).json({ error: 'Ask an administrator to complete your staff profile.', code: 'STAFF_PROFILE_REQUIRED' });
   }
 
   const { attendance_date, action, reason } = req.body || {};
@@ -236,10 +248,10 @@ router.post('/exceptions', requireAuth, asyncHandler(async (req, res) => {
  * POST /attendance/v2/device/register
  * Initialize pending device registration.
  */
-router.post('/device/register', requireAuth, asyncHandler(async (req, res) => {
+router.post('/device/register', requireAuth, selfAttendanceAccess(), asyncHandler(async (req, res) => {
   const staff = await resolveAuthenticatedStaff(req);
   if (!staff) {
-    return res.status(403).json({ error: 'Staff profile not found' });
+    return res.status(403).json({ error: 'Ask an administrator to complete your staff profile.', code: 'STAFF_PROFILE_REQUIRED' });
   }
 
   const {
