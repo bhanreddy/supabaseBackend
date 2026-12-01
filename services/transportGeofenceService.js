@@ -16,7 +16,7 @@ export const GEOFENCE = {
   DWELL_MS: 8000,
   /** At/below this speed the bus is treated as stopped/boarding (km/h). */
   SLOW_SPEED_KMH: 10,
-  /** Auto-complete once the bus is this multiple of the radius away (hysteresis). */
+  /** Confirm departure once the bus is this multiple of the radius away. */
   EXIT_RADIUS_FACTOR: 1.6,
 };
 
@@ -49,6 +49,23 @@ export const shouldAutoArrive = ({ hits, firstSeenMs, nowMs, speedKmh, distM, ra
   return speedKmh != null ? slow : dwelled;
 };
 
+function distanceToStop(fix, stop) {
+  if (stop?.snapshot_latitude == null || stop.snapshot_longitude == null) return null;
+  return distanceMeters(fix.latitude, fix.longitude, Number(stop.snapshot_latitude), Number(stop.snapshot_longitude));
+}
+
+const clearlyCloser = (distance, otherDistance, uncertainty) =>
+  distance + uncertainty < otherDistance - uncertainty;
+
+const canUseStopCoordinates = (trip, stop) =>
+  stop && (trip.auto_stops_enabled || ['surveyed', 'override'].includes(stop.coordinate_source));
+
+async function recordDeparture(trip, stop, fix, db) {
+  const [departed] = await db`UPDATE trip_stop_status SET status='completed',departure_time=${fix.recorded_at}::timestamptz
+    WHERE id=${stop.id} AND school_id=${trip.school_id} AND departure_time IS NULL RETURNING *`;
+  if (departed) await enqueueTransitionNotifications(trip, departed, db);
+}
+
 /** Complete a reached checkpoint on GPS confirmation; record departure separately.
  * Runs inside the serialized ingest transaction, using qualified raw fixes.
  */
@@ -56,34 +73,45 @@ export async function evaluateGeofence(schoolId, busId, fix, db = sql, trip) {
   const legacy = fix.legacy_accuracy_unknown === true;
   if (!trip || fix.is_mocked || !['active', 'in_progress'].includes(trip.status)) return;
   if (!legacy && (typeof fix.accuracy !== 'number' || fix.accuracy < 0 || fix.accuracy > 50)) return;
-  const [stop] = await db`SELECT * FROM trip_stop_status WHERE school_id=${schoolId} AND trip_id=${trip.id}
+  const [firstStop, secondStop, thirdStop] = await db`SELECT * FROM trip_stop_status WHERE school_id=${schoolId} AND trip_id=${trip.id}
     AND (status IN ('pending','arrived') OR (status='completed' AND departure_time IS NULL))
-    ORDER BY stop_order LIMIT 1 FOR UPDATE`;
-  if (!stop || stop.snapshot_latitude == null || stop.snapshot_longitude == null) return;
+    ORDER BY stop_order LIMIT 3 FOR UPDATE`;
+  if (!firstStop) return;
+  const uncertainty = legacy ? 30 : fix.accuracy;
+  const nowMs = Date.parse(fix.recorded_at);
+  if (!Number.isFinite(nowMs)) return;
+  let stop = firstStop;
+  let next = secondStop;
+  let previous = null;
+  let previousDistance = null;
+  if (firstStop.status !== 'pending') {
+    if (firstStop.arrival_time && nowMs <= new Date(firstStop.arrival_time).getTime()) return;
+    previousDistance = distanceToStop(fix, firstStop);
+    const previousRadius = Number(firstStop.snapshot_radius_m);
+    if (previousDistance != null && previousRadius > 0 && hasLeftRadius(previousDistance - uncertainty, previousRadius)) {
+      await recordDeparture(trip, firstStop, fix, db);
+    } else {
+      previous = firstStop;
+    }
+    stop = secondStop;
+    next = thirdStop;
+  }
+  if (!stop || stop.status !== 'pending') return;
   // Surveyed/admin-locked coordinates can be used on the very first trip.
   // Inferred stop coordinates still require route calibration.
-  if (!trip.auto_stops_enabled && !['surveyed', 'override'].includes(stop.coordinate_source)) return;
-  const distM = distanceMeters(fix.latitude, fix.longitude, Number(stop.snapshot_latitude), Number(stop.snapshot_longitude));
-  const radiusM = Number(stop.snapshot_radius_m), nowMs = Date.parse(fix.recorded_at);
-  if (!Number.isFinite(radiusM) || radiusM <= 0 || !Number.isFinite(nowMs)) return;
-  if (stop.status === 'arrived' && hasLeftRadius(distM - (legacy ? 30 : fix.accuracy), radiusM)) {
-    const [departed] = await db`UPDATE trip_stop_status SET status='completed',departure_time=${fix.recorded_at}::timestamptz
-      WHERE id=${stop.id} AND school_id=${schoolId} AND status='arrived' RETURNING *`;
-    if (departed) await enqueueTransitionNotifications(trip, departed, db);
-    return;
-  }
-  if (stop.status === 'completed') {
-    // A reached checkpoint is already visible as completed to older apps.
-    // Departure is evidence of leaving the stop, never a side effect of arrival.
-    if (!hasLeftRadius(distM - (legacy ? 30 : fix.accuracy), radiusM)) return;
-    const [departed] = await db`UPDATE trip_stop_status SET departure_time=${fix.recorded_at}::timestamptz
-      WHERE id=${stop.id} AND school_id=${schoolId} AND departure_time IS NULL RETURNING *`;
-    if (departed) await enqueueTransitionNotifications(trip, departed, db);
-    return;
-  }
+  if (!canUseStopCoordinates(trip, stop)) return;
+  const distM = distanceToStop(fix, stop);
+  const radiusM = Number(stop.snapshot_radius_m);
+  if (distM == null || !Number.isFinite(radiusM) || radiusM <= 0) return;
+  // Close checkpoints can overlap. Require a fix to be clearly closer to the
+  // expected stop before using it as arrival or previous-departure evidence.
+  const nextDistance = canUseStopCoordinates(trip, next) ? distanceToStop(fix, next) : null;
+  const distinctFromPrevious = !previous || (previousDistance != null && clearlyCloser(distM, previousDistance, uncertainty));
+  const distinctFromNext = nextDistance == null || clearlyCloser(distM, nextDistance, uncertainty);
   // Old apps omit accuracy. Require a tighter match, three fixes, and a full
   // eight-second stop instead of assigning them a fabricated sensor accuracy.
-  const inside = legacy ? distM <= Math.min(30, radiusM) : distM + fix.accuracy <= radiusM;
+  const inside = distinctFromPrevious && distinctFromNext
+    && (legacy ? distM <= Math.min(30, radiusM) : distM + fix.accuracy <= radiusM);
   const continuous = stop.geofence_last_at && nowMs - new Date(stop.geofence_last_at).getTime() <= 45000;
   const hits = inside ? (continuous ? stop.geofence_hits : 0) + 1 : 0;
   const first = inside ? (continuous && stop.first_seen_in_radius ? stop.first_seen_in_radius : fix.recorded_at) : null;
@@ -93,6 +121,7 @@ export async function evaluateGeofence(schoolId, busId, fix, db = sql, trip) {
     nowMs, speedKmh: fix.speed, distM, radiusM })
     && (!legacy || hits >= 3 && nowMs - new Date(first).getTime() >= GEOFENCE.DWELL_MS);
   if (!confirmed) return;
+  if (previous) await recordDeparture(trip, previous, fix, db);
   const [reached] = await db`UPDATE trip_stop_status SET status='completed',
     arrival_time=COALESCE(arrival_time,${fix.recorded_at}::timestamptz),arrival_source=COALESCE(arrival_source,'geofence')
     WHERE id=${stop.id} AND school_id=${schoolId} AND status=${stop.status} RETURNING *`;

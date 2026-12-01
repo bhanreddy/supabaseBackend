@@ -717,10 +717,19 @@ try {
 
   for (const direction of ['morning', 'evening']) {
     for (const arrival of ['manual', 'gps']) {
-      await test(`${direction} ${arrival}: reaching execution stop 2 alerts stop 3 parents exactly once`, async () => {
+      await test(`${direction} ${arrival}: reaching stop 2 alerts stop 3 student and eligible guardian logins once`, async () => {
         const f = await seed();
         const targetStop = direction === 'morning' ? f.stops[2] : f.stops[0];
         await db`UPDATE student_transport SET stop_id=${targetStop} WHERE school_id=${f.school}`;
+        const [studentUser] = await db`INSERT INTO users(school_id,person_id)
+          SELECT school_id,person_id FROM students WHERE id=${f.student} AND school_id=${f.school} RETURNING id`;
+        const recipients = new Set([studentUser.id]);
+        if (direction === 'morning') {
+          // Guardian record exists but the family signs in with the student account.
+          await db`DELETE FROM users WHERE id=${f.parentUser} AND school_id=${f.school}`;
+        } else {
+          recipients.add(f.parentUser);
+        }
         const req = { schoolId: f.school, user: { internal_id: f.user, roles: ['driver'], permissions: [] } };
         const t = await tripService.startTransportTrip(req, { route_id: f.route, trip_direction: direction }, db);
         const stops = await tripService.tripStops(t, db);
@@ -744,27 +753,32 @@ try {
         }
         await tripService.transitionTransportStop(req, t.id, stops[1].stop_id, 'complete', {}, db);
         let rows = await alerts();
-        assert.equal(rows.length, 1, 'arrival, departure, and retries share one outbox key');
-        assert.equal(rows[0].stop_id, targetStop);
-        assert.equal(rows[0].payload.user_id, f.parentUser);
-        assert.equal(rows[0].payload.vars.stopName, stops[2].snapshot_name);
+        assert.equal(rows.length, recipients.size, 'arrival, departure, and retries share one key per login');
+        assert.deepEqual(new Set(rows.map(row => row.payload.user_id)), recipients);
+        assert.ok(rows.every(row => row.stop_id === targetStop && row.payload.vars.stopName === stops[2].snapshot_name));
         // Retry a provider outage without losing the alert or extending its deadline.
-        await drainTransportOutboxBatches(db, async (users) => {
-          if (users.includes(f.parentUser)) throw new Error('test provider offline');
+        await drainTransportOutboxBatches(db, async (users, type) => {
+          if (type === 'TRANSPORT_BUS_APPROACHING' && users.some(user => recipients.has(user))) {
+            throw new Error('test provider offline');
+          }
           return { successCount: 1, failureCount: 0 };
         });
         rows = await alerts();
-        assert.equal(rows[0].status, 'pending');
-        await db`UPDATE transport_outbox SET available_at=now() WHERE id=${rows[0].id}`;
+        assert.ok(rows.every(row => row.status === 'pending'));
+        await db`UPDATE transport_outbox SET available_at=now()
+          WHERE school_id=${f.school} AND trip_id=${t.id} AND event_type='TRANSPORT_BUS_APPROACHING'`;
         const delivered = [];
         await drainTransportOutboxBatches(db, async (users, type, vars, context) => {
-          if (users.includes(f.parentUser)) delivered.push({ type, vars, context });
+          if (type === 'TRANSPORT_BUS_APPROACHING' && users.some(user => recipients.has(user))) {
+            delivered.push({ user: users[0], expiresAt: context.expiresAt });
+          }
           return { successCount: 1, failureCount: 0 };
         });
-        assert.equal(delivered.length, 1);
-        assert.equal(delivered[0].type, 'TRANSPORT_BUS_APPROACHING');
-        assert.equal(+delivered[0].context.expiresAt, +rows[0].expires_at);
-        assert.equal((await alerts())[0].status, 'sent');
+        assert.equal(delivered.length, recipients.size);
+        assert.deepEqual(new Set(delivered.map(item => item.user)), recipients);
+        const originalExpiries = new Map(rows.map(row => [row.payload.user_id, +row.expires_at]));
+        assert.ok(delivered.every(item => +item.expiresAt === originalExpiries.get(item.user)));
+        assert.ok((await alerts()).every(row => row.status === 'sent'));
       });
     }
   }
@@ -825,10 +839,12 @@ try {
       const [{ count }] = await db`SELECT count(*)::int FROM transport_outbox WHERE trip_id=${t.id} AND event_type='TRANSPORT_BUS_DEPARTED'`;
       assert.equal(count, 0, 'Reached does not prove departure');
       const upload = await post(`/buses/${f.bus}/locations/batch`, { fixes: [{
-        latitude: 17.02, longitude: 78, speed: 0, heading: null,
+        latitude: 17.02, longitude: 78, speed: 0, heading: -1,
         recorded_at: new Date().toISOString(), is_mocked: false,
       }] });
       assert.equal(upload.status, 200, await upload.text());
+      const [savedFix] = await db`SELECT heading FROM bus_trip_history WHERE school_id=${f.school} AND trip_id=${t.id}`;
+      assert.deepEqual(savedFix, { heading: null });
       const [bound] = await db`SELECT tracking_device_id FROM trips WHERE id=${t.id}`;
       assert.equal(bound.tracking_device_id, 'previous-build');
       const partial = await post(`/buses/${f.bus}/locations/batch`, { trip_id: t.id, fixes: [] });
@@ -890,7 +906,7 @@ try {
         await db`UPDATE trips SET started_at=${new Date(epoch - 1000)},tracking_device_id='gps-auto-test' WHERE id=${t.id}`;
         const stops = await tripService.tripStops(t, db);
         const sample = (second, stop, extra = {}) => ({
-          latitude: Number(stop.latitude), longitude: Number(stop.longitude), speed: 0, heading: null,
+          latitude: Number(stop.latitude), longitude: Number(stop.longitude), speed: 0, heading: legacy ? -1 : null,
           ...(legacy ? {} : { accuracy: 5 }), recorded_at: new Date(epoch + second * 1000).toISOString(), ...extra,
         });
         const send = (fixes, second) => (legacy ? ingestLegacyLocationBatch : ingestLocationBatch)({
@@ -930,6 +946,51 @@ try {
       });
     }
   }
+  await test('GPS progresses through nearby stops and queues A → B and B → C once', async () => {
+    const f = await seed();
+    const [studentUser] = await db`INSERT INTO users(school_id,person_id)
+      SELECT school_id,person_id FROM students WHERE id=${f.student} AND school_id=${f.school} RETURNING id`;
+    const [personAtC] = await db`INSERT INTO persons(school_id,first_name,gender_id)
+      VALUES(${f.school},'Student at C',1) RETURNING id`;
+    const [studentAtC] = await db`INSERT INTO students(school_id,person_id,admission_no,admission_date,status_id)
+      VALUES(${f.school},${personAtC.id},'S2','2026-04-01',1) RETURNING id`;
+    const [userAtC] = await db`INSERT INTO users(school_id,person_id)
+      VALUES(${f.school},${personAtC.id}) RETURNING id`;
+    await db`DELETE FROM users WHERE school_id=${f.school} AND id=${f.parentUser}`;
+    await db`UPDATE student_transport SET stop_id=${f.stops[1]} WHERE school_id=${f.school}`;
+    await db`INSERT INTO student_transport(school_id,student_id,route_id,stop_id,bus_id,academic_year_id)
+      SELECT school_id,${studentAtC.id},route_id,${f.stops[2]},bus_id,academic_year_id
+      FROM student_transport WHERE school_id=${f.school} AND student_id=${f.student}`;
+    // About 78 metres between A and B, so both the entry and exit circles overlap.
+    const stopBLatitude = 17.0107;
+    await db`UPDATE transport_stops SET latitude=${stopBLatitude} WHERE school_id=${f.school} AND id=${f.stops[1]}`;
+    const req = { schoolId: f.school, user: { internal_id: f.user, roles: ['driver'], permissions: [] } };
+    const t = await tripService.startTransportTrip(req, { route_id: f.route, trip_direction: 'morning' }, db);
+    const epoch = Date.now();
+    await db`UPDATE trips SET started_at=${new Date(epoch - 1000)},tracking_device_id='close-stops'
+      WHERE school_id=${f.school} AND id=${t.id}`;
+    const send = (latitude, times) => ingestLocationBatch({
+      schoolId: f.school, busId: f.bus, tripId: t.id, sessionId: t.tracking_session_id, deviceId: 'close-stops',
+      driverId: f.driver, now: new Date(epoch + times.at(-1) * 1000),
+      fixes: times.map(sec => ({ latitude, longitude: 78, accuracy: 5, speed: 0, recorded_at: new Date(epoch + sec * 1000).toISOString() })),
+    }, db);
+    const alerts = () => db`SELECT stop_id,payload->>'user_id' AS user_id FROM transport_outbox
+      WHERE school_id=${f.school} AND trip_id=${t.id} AND event_type='TRANSPORT_BUS_APPROACHING' ORDER BY created_at`;
+    await send(stopBLatitude, [0, 4, 8]);
+    assert.deepEqual((await tripService.tripStops(t, db)).map(stop => stop.status), ['pending', 'pending', 'pending']);
+    await send(17.01, [18, 22, 26, 30]);
+    assert.deepEqual([...(await alerts())], [{ stop_id: f.stops[1], user_id: studentUser.id }]);
+    let stops = await tripService.tripStops(t, db);
+    assert.deepEqual(stops.map(stop => stop.status), ['completed', 'pending', 'pending']);
+    assert.equal(stops[0].departure_time, null, 'continued readings at A are not evidence of departure');
+    await send(stopBLatitude, [40, 44, 48, 52]);
+    assert.deepEqual([...(await alerts())], [{ stop_id: f.stops[1], user_id: studentUser.id }, { stop_id: f.stops[2], user_id: userAtC.id }]);
+    stops = await tripService.tripStops(t, db);
+    assert.deepEqual(stops.map(stop => stop.status), ['completed', 'completed', 'pending']);
+    assert.ok(stops[0].departure_time);
+    assert.equal(stops[1].arrival_source, 'geofence');
+    assert.equal(stops[1].departure_time, null);
+  });
   await test('unlocated and uncalibrated learned stops cannot be reached by a coordinate match', async () => {
     for (const source of ['unavailable', 'learned']) {
       const { f, t, sample, send } = await precisionJourney();
