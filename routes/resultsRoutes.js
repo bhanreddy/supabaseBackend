@@ -71,7 +71,7 @@ import {
   classifyMarksResult,
 } from '../utils/resultWorkbooks.js';
 import { buildAssessmentMarksPrint } from '../utils/assessmentMarksPrint.js';
-import { buildSpecialMarksPrint } from '../utils/specialMarksPrint.js';
+import { buildSpecialMarksPrint, SPECIAL_MARKS_PDF_LAYOUTS, SPECIAL_MARKS_PDF_ORDERS } from '../utils/specialMarksPrint.js';
 import { ASSESSMENT_PRINT_MARKS_MODES, assessmentPrintSubjects } from '../services/assessmentPrintMarksService.js';
 import { resolveFormativePrintPapers } from '../services/assessmentPrintPapersService.js';
 import { isSecondaryAssessmentClass, prepareSummativeMarksSection, summativeFormativeKeys, usesSummativeMarksRegister } from '../services/summativeMarksPrintService.js';
@@ -1941,7 +1941,8 @@ router.get('/accounts/marks-export/context', requireAuth, requireRole('accounts'
         COUNT(DISTINCT paper.id)::int AS subject_papers,
         COUNT(DISTINCT paper.class_id)::int AS class_count,
         COUNT(DISTINCT class_section.id)::int AS section_count,
-        ARRAY_AGG(DISTINCT paper.class_id) AS class_ids
+        ARRAY_AGG(DISTINCT paper.class_id) AS class_ids,
+        COALESCE(ARRAY_AGG(DISTINCT class_section.id) FILTER (WHERE class_section.id IS NOT NULL), '{}') AS class_section_ids
       FROM exams exam
       JOIN academic_years year ON year.id = exam.academic_year_id
         AND year.school_id = ${req.schoolId}
@@ -1949,7 +1950,8 @@ router.get('/accounts/marks-export/context', requireAuth, requireRole('accounts'
       JOIN exam_subjects paper ON paper.exam_id = exam.id
         AND paper.school_id = ${req.schoolId}
         AND paper.deleted_at IS NULL
-      LEFT JOIN class_sections class_section ON (paper.class_section_id IS NULL AND class_section.class_id = paper.class_id OR class_section.id = paper.class_section_id)
+      LEFT JOIN class_sections class_section ON class_section.class_id = paper.class_id
+        AND (paper.class_section_id IS NULL OR class_section.id = paper.class_section_id)
         AND class_section.academic_year_id = exam.academic_year_id
         AND class_section.school_id = ${req.schoolId}
         AND class_section.deleted_at IS NULL
@@ -1997,6 +1999,10 @@ router.get('/accounts/exams/:examId/marks/export', requireAuth, requireRole('acc
     : 'all';
   const format = req.query.format || 'xlsx';
   if (!['xlsx', 'print'].includes(format)) return res.status(400).json({ error: 'Invalid format' });
+  const pdfOrder = format === 'print' ? req.query.pdf_order : undefined;
+  const pdfLayout = format === 'print' ? req.query.pdf_layout : undefined;
+  if (pdfOrder !== undefined && !SPECIAL_MARKS_PDF_ORDERS.includes(pdfOrder)) return res.status(400).json({ error: 'Invalid pdf_order' });
+  if (pdfLayout !== undefined && !SPECIAL_MARKS_PDF_LAYOUTS.includes(pdfLayout)) return res.status(400).json({ error: 'Invalid pdf_layout' });
   const wantsClientPrint = format === 'print' && req.query.renderer === 'client';
   const marksMode = format === 'print' && !wantsClientPrint ? req.query.marks_mode ?? 'original' : 'original';
   if (!ASSESSMENT_PRINT_MARKS_MODES.includes(marksMode)) return res.status(400).json({ error: 'Invalid marks_mode' });
@@ -2324,7 +2330,9 @@ router.get('/accounts/exams/:examId/marks/export', requireAuth, requireRole('acc
 
   if (format === 'print') {
     if (specialExam) {
-      return sendSuccess(res, req.schoolId, buildSpecialMarksPrint({ schoolName: school?.name, exam, sections: exportSections }));
+      return sendSuccess(res, req.schoolId, buildSpecialMarksPrint({
+        schoolName: school?.name, exam, sections: exportSections, pdfOrder, pdfLayout,
+      }));
     }
     if (!['fa_results', 'sa_results'].includes(exam.exam_type)) {
       return res.status(400).json({ error: 'Print is available for formative, summative and Special Exams' });

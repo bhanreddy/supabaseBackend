@@ -513,6 +513,32 @@ test('Special Exam portrait keeps the revision-test subject order and repeats he
   assert.match(multiPage.html, /<tr><td>36<\/td><td class="student">Student 36<\/td><td class="section">A<\/td>/);
 });
 
+test('combined Special Exam registers align shared and section-specific papers without changing totals', () => {
+  const papersA = [
+    { exam_subject_id: 'math-a', subject_id: 'math', subject_name: 'Math', max_marks: 100 },
+    { exam_subject_id: 'eng-a', subject_id: 'english', subject_name: 'English', max_marks: 50 },
+  ];
+  const papersB = [
+    { ...papersA[0], exam_subject_id: 'math-b', max_marks: 50 },
+    { ...papersA[1], exam_subject_id: 'eng-b' },
+  ];
+  const makeSection = (section_name, papers, marks) => ({
+    classSection: { class_id: '8', class_name: '8', section_name }, papers,
+    students: [{ student_name: `Student ${section_name}`, rank: 1, complete_class_rank: 1, result_status: 'Pass',
+      subjects: papers.map((paper, index) => ({ ...paper, mark_id: paper.exam_subject_id, marks_obtained: marks[index] })) }],
+  });
+  const report = buildSpecialMarksPrint({ exam: { name: 'Special' }, pdfOrder: 'rank_asc', pdfLayout: 'combined', sections: [
+    makeSection('A', papersA, [80, 40]), makeSection('B', papersB, [40, 40]),
+  ] });
+  assert.equal(report.page_count, 1);
+  assert.equal(report.student_count, 2);
+  assert.match(report.html, /<th>ENG<\/th><th>MATH<\/th><th>MATH<\/th><th>TOT<\/th>/);
+  assert.match(report.html, /<tr class="maximum"><th>50<\/th><th>100<\/th><th>50<\/th><th>100 \/ 150<\/th>/);
+  assert.match(report.html, /Student A<\/td><td class="section">A<\/td><td class="mark">40<\/td><td class="mark">80<\/td><td class="mark"><\/td><td class="total">120<\/td>/);
+  assert.match(report.html, /Student B<\/td><td class="section">B<\/td><td class="mark">40<\/td><td class="mark"><\/td><td class="mark">40<\/td><td class="total">80<\/td>/);
+  assert.ok(report.html.indexOf('Student A') < report.html.indexOf('Student B'), 'equal ranks retain roster order');
+});
+
 test('accounts school-wide export totals every section with the same formula as the staff export', () => {
   const papers = [
     { exam_subject_id: 'eng', subject_name: 'English', assessment_schema: 'consolidated', max_marks: 50 },

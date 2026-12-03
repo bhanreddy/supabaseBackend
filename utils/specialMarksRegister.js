@@ -38,6 +38,7 @@ export function buildSpecialMarksRegister(papers, students) {
       gpa = Math.round(sum * 100 / scored.length) / 100;
     }
     return {
+      examMaximum: totals.exam_total_max,
       paperCells,
       summaryCells: [totals.total_obtained ?? '', totals.percentage ?? '', gpa, student.result_status || '',
         student.rank ?? '', student.complete_class_rank ?? ''],

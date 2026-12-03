@@ -9,7 +9,7 @@ import { assessmentPrintSubjects } from '../services/assessmentPrintMarksService
 import { summarizeStudentMarks, displayAssessmentPapers } from '../services/marksTotalsService.js';
 import { classifyMarksResult } from '../utils/resultWorkbooks.js';
 import { rankResultRows } from '../services/resultRankingService.js';
-import { buildSpecialMarksPrint } from '../utils/specialMarksPrint.js';
+import { buildSpecialMarksPrint, SPECIAL_MARKS_PDF_LAYOUTS, SPECIAL_MARKS_PDF_ORDERS } from '../utils/specialMarksPrint.js';
 
 // Exercise the actual route handler with an in-memory SQL boundary. Loading
 // the application router would initialize production infrastructure; this
@@ -32,9 +32,9 @@ test('Special Exam export ranks across the full class before applying section an
   ];
   const papers = ['8', '9'].map((class_id) => ({ class_id, subject_id: 'math', subject_name: 'Math',
     exam_subject_id: `math-${class_id}`, assessment_schema: 'consolidated', max_marks: '100' }));
-  const marks = [['8A', 'Fails', 24], ['8A', 'Passes', 91], ['8B', 'Other section', 98], ['9A', 'Other class', 100]]
+  const marks = [['8A', 'Fails', 24], ['8A', 'Passes', 91], ['8B', 'Unranked', null], ['8B', 'Other section', 98], ['9A', 'Other class', 100]]
     .map(([class_section_id, student_name, marks_obtained]) => ({
-      class_section_id, student_id: student_name, student_name, marks_obtained, mark_id: student_name,
+      class_section_id, student_id: student_name, student_name, marks_obtained, mark_id: marks_obtained == null ? null : student_name,
       exam_subject_id: `math-${class_section_id[0]}`, max_marks: '100', passing_marks: '35',
     }));
   const sql = (strings, ...values) => {
@@ -60,7 +60,7 @@ test('Special Exam export ranks across the full class before applying section an
     UUID_RE: /^[0-9a-f-]{36}$/i, ACTIVE_STUDENT_STATUS_ID: 'active', sql,
     ASSESSMENT_PRINT_MARKS_MODES: ['original', 'passing_criteria'], getRequestedRankingMethod: async () => 'competition',
     usesSummativeMarksRegister, assessmentPrintSubjects, summarizeStudentMarks, classifyMarksResult,
-    rankResultRows, displayAssessmentPapers, sendSuccess, buildSpecialMarksPrint,
+    rankResultRows, displayAssessmentPapers, sendSuccess, buildSpecialMarksPrint, SPECIAL_MARKS_PDF_LAYOUTS, SPECIAL_MARKS_PDF_ORDERS,
     buildSchoolMarksWorkbook: ({ sections: exportSections }) => exportSections,
   };
   vm.runInNewContext(selectionSource.slice(selectionStart, selectionEnd).replace('export ', '')
@@ -73,10 +73,29 @@ test('Special Exam export ranks across the full class before applying section an
   assert.equal(selected[0].students[0].rank, 2);
   assert.equal(selected[0].students[0].complete_class_rank, 3);
   assert.equal(selected[1].students.length, 0);
-  const { data } = await handler({ schoolId, params: { examId }, query: { ...query, format: 'print' } }, res);
-  assert.equal(data.pdf_orientation, 'portrait');
-  assert.match(data.html, /<td class="rank">2<\/td><td class="rank">3<\/td>.*<td class="verdict outcome">Fail<\/td>/);
-  assert.doesNotMatch(data.html, /Other section|>Passes</);
+  const print = async (filters) => (await handler({ schoolId, params: { examId }, query: { format: 'print', ...filters } }, res)).data;
+  const { html, pdf_orientation: orientation } = await print({ ...query, pdf_order: 'rank_asc', pdf_layout: 'combined' });
+  assert.equal(orientation, 'portrait');
+  assert.match(html, /<td class="rank">2<\/td><td class="rank">3<\/td>.*<td class="verdict outcome">Fail<\/td>/);
+  assert.doesNotMatch(html, /Other section|>Passes<|>Unranked</);
+
+  const cases = [
+    [{}, 3, ['Fails', 'Passes', 'Unranked', 'Other section', 'Other class']],
+    [{ pdf_order: 'rank_asc' }, 3, ['Passes', 'Fails', 'Other section', 'Unranked', 'Other class']],
+    [{ pdf_layout: 'combined' }, 2, ['Fails', 'Passes', 'Unranked', 'Other section', 'Other class']],
+    [{ pdf_order: 'rank_asc', pdf_layout: 'combined' }, 2, ['Other section', 'Passes', 'Fails', 'Unranked', 'Other class']],
+  ];
+  for (const [filters, pageCount, names] of cases) {
+    const data = await print(filters);
+    assert.equal(data.page_count, pageCount);
+    assert.equal(data.student_count, names.length);
+    assert.deepEqual([...data.html.matchAll(/<td class="student">([^<]+)<\/td>/g)].map(([, name]) => name), names);
+    assert.equal(data.html.includes('Special (8TH - All sections)'), filters.pdf_layout === 'combined');
+  }
+  const passed = await print({ result_status: 'pass', pdf_order: 'rank_asc', pdf_layout: 'combined' });
+  assert.match(passed.html, /Other section.*class="section">B<.*class="rank">1<\/td><td class="rank">1<\/td>/);
+  assert.match(passed.html, /Passes.*class="section">A<.*class="rank">1<\/td><td class="rank">2<\/td>/);
+  assert.doesNotMatch(passed.html, />Fails<|>Unranked</);
 });
 
 for (const summative of [false, true]) {

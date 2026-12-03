@@ -1,4 +1,4 @@
-import { examMaximumForStudents } from '../services/marksTotalsService.js';
+import { examTotalMaximum } from '../services/marksTotalsService.js';
 import { buildSpecialMarksRegister } from './specialMarksRegister.js';
 
 const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({
@@ -17,6 +17,9 @@ const papersPerPage = 8;
 const studentsPerPage = 35;
 const bodyHeightMm = 225;
 const ordinals = new Intl.PluralRules('en', { type: 'ordinal' });
+
+export const SPECIAL_MARKS_PDF_ORDERS = ['roll_number', 'rank_asc'];
+export const SPECIAL_MARKS_PDF_LAYOUTS = ['by_section', 'combined'];
 
 const summaries = [
   { key: 'marks', label: 'TOT', width: 53, style: 'total' },
@@ -40,12 +43,14 @@ function cellValue(value, format) {
   return String(Number(value.toFixed(2)));
 }
 
-function studentPageRanges(students) {
+function studentPageRanges(rows) {
   const ranges = [];
   let start = 0;
   let height = 0;
-  for (let row = 0; row < students.length; row += 1) {
-    const estimatedLines = Math.ceil(String(students[row].student_name ?? '').length / 16);
+  for (let row = 0; row < rows.length; row += 1) {
+    const { studentName, sectionName } = rows[row];
+    const estimatedLines = Math.max(Math.ceil(String(studentName ?? '').length / 16),
+      Math.ceil(String(sectionName ?? '').length / 5));
     const rowHeight = Math.max(6.05, 2.65 * estimatedLines + 0.5);
     if (row > start && (row - start >= studentsPerPage || height + rowHeight > bodyHeightMm)) {
       ranges.push([start, row]);
@@ -54,27 +59,78 @@ function studentPageRanges(students) {
     }
     height += rowHeight;
   }
-  ranges.push([start, students.length]);
+  ranges.push([start, rows.length]);
   return ranges;
 }
 
-export function buildSpecialMarksPrint({ schoolName, exam, sections }) {
+function groupSections(sections, pdfLayout) {
+  if (pdfLayout !== 'combined') return sections.map((section) => [section]);
+  const sectionsByClass = new Map();
+  for (const section of sections) {
+    const { class_id: classId } = section.classSection;
+    if (!sectionsByClass.has(classId)) sectionsByClass.set(classId, []);
+    sectionsByClass.get(classId).push(section);
+  }
+  return sectionsByClass.values();
+}
+
+function prepareRegister(sections, pdfOrder, rankKey) {
+  const paperColumns = new Map();
+  const maximums = new Set();
+  const rows = [];
+  for (const { classSection, papers, students } of sections) {
+    // Match section overrides by subject and maximum, while keeping each student's own scoring rules.
+    const paperKeys = papers.map((paper) => {
+      const name = String(paper.subject_name ?? '');
+      const key = JSON.stringify([paper.subject_id ?? paper.subject_name ?? paper.exam_subject_id, Number(paper.max_marks || 0)]);
+      if (!paperColumns.has(key)) {
+        const label = subjects[name.toLowerCase().replace(/[^a-z]/g, '')] || name;
+        const order = subjectOrder.indexOf(label);
+        paperColumns.set(key, { key, paper, label, order: order < 0 ? subjectOrder.length : order });
+      }
+      return key;
+    });
+    const register = buildSpecialMarksRegister(papers, students);
+    const summaryIndex = new Map(register.summaryColumns.map(({ key }, index) => [key, index]));
+    if (!students.length) maximums.add(examTotalMaximum(papers));
+    for (const [index, student] of students.entries()) {
+      const { examMaximum, paperCells, summaryCells } = register.rows[index];
+      maximums.add(examMaximum);
+      const marks = new Map(paperKeys.map((key, paperIndex) => [key, paperCells[paperIndex][0]]));
+      const summaryHtml = summaries.map(({ key, style }) => {
+        const i = summaryIndex.get(key);
+        return `<td class="${style}">${cellValue(summaryCells[i], register.summaryColumns[i].format)}</td>`;
+      }).join('');
+      rows.push({
+        studentName: student.student_name,
+        sectionName: classSection.section_name,
+        rank: student[rankKey] ?? Infinity,
+        marks,
+        summaryHtml,
+      });
+    }
+  }
+  // Stable sorting preserves the roster order for ties and students without a rank.
+  if (pdfOrder === 'rank_asc') rows.sort((a, b) => a.rank === b.rank ? 0 : a.rank - b.rank);
+  return {
+    orderedPapers: [...paperColumns.values()].sort((a, b) => a.order - b.order),
+    maximum: [...maximums].sort((a, b) => a - b).join(' / '),
+    rows,
+  };
+}
+
+export function buildSpecialMarksPrint({ schoolName, exam, sections, pdfOrder = 'roll_number', pdfLayout = 'by_section' }) {
   const pages = [];
   let studentCount = 0;
-  for (const { classSection, papers, students } of sections) {
-    const orderedPapers = papers.map((paper) => {
-      const name = String(paper.subject_name ?? '');
-      const label = subjects[name.toLowerCase().replace(/[^a-z]/g, '')] || name;
-      return { paper, label, order: subjectOrder.indexOf(label) };
-    }).sort((a, b) => (a.order < 0 ? subjectOrder.length : a.order) - (b.order < 0 ? subjectOrder.length : b.order));
-    const { summaryColumns, rows } = buildSpecialMarksRegister(orderedPapers.map(({ paper }) => paper), students);
-    const summaryIndex = new Map(summaryColumns.map(({ key }, index) => [key, index]));
-    const sectionName = escapeHtml(classSection.section_name);
+  const rankKey = pdfLayout === 'combined' ? 'complete_class_rank' : 'rank';
+  for (const group of groupSections(sections, pdfLayout)) {
+    const { classSection } = group[0];
+    const { orderedPapers, maximum, rows } = prepareRegister(group, pdfOrder, rankKey);
+    const sectionName = group.length > 1 ? 'All sections' : escapeHtml(classSection.section_name);
     const className = escapeHtml(titleForClass(classSection.class_name));
-    const maximum = examMaximumForStudents(papers, students);
     const paperPanels = Math.max(1, Math.ceil(orderedPapers.length / papersPerPage));
-    studentCount += students.length;
-    for (const [rowStart, rowEnd] of studentPageRanges(students)) {
+    studentCount += rows.length;
+    for (const [rowStart, rowEnd] of studentPageRanges(rows)) {
       for (let panel = 0; panel < paperPanels; panel += 1) {
         const paperStart = panel * papersPerPage;
         const paperEnd = paperStart + papersPerPage;
@@ -82,16 +138,14 @@ export function buildSpecialMarksPrint({ schoolName, exam, sections }) {
         const widths = [33, 133, 39, ...pagePapers.map(() => 45), ...summaries.map(({ width }) => width)];
         const totalWidth = widths.reduce((sum, width) => sum + width, 0);
         const cols = widths.map((width) => `<col style="width:${100 * width / totalWidth}%">`).join('');
-        const summaryHead = summaries.map(({ key, label, style }) => key === 'marks'
-          ? `<th>${label}</th>` : `<th rowspan="2" class="${style}">${label}</th>`).join('');
-        const rowsHtml = rows.slice(rowStart, rowEnd).map(({ paperCells, summaryCells }, index) => {
-          const row = rowStart + index;
-          const marks = paperCells.slice(paperStart, paperEnd).map(([value]) => `<td class="mark">${cellValue(value)}</td>`).join('');
-          const summary = summaries.map(({ key, style }) => {
-            const i = summaryIndex.get(key);
-            return `<td class="${style}">${cellValue(summaryCells[i], summaryColumns[i].format)}</td>`;
-          }).join('');
-          return `<tr><td>${row + 1}</td><td class="student">${escapeHtml(students[row].student_name)}</td><td class="section">${sectionName}</td>${marks}${summary}</tr>`;
+        const summaryHead = summaries.map(({ key, label, style }) => {
+          if (key === 'marks') return `<th>${label}</th>`;
+          const heading = key === 'section_rank' && group.length > 1 ? 'SEC<br>RANK' : label;
+          return `<th rowspan="2" class="${style}">${heading}</th>`;
+        }).join('');
+        const rowsHtml = rows.slice(rowStart, rowEnd).map((row, index) => {
+          const marks = pagePapers.map(({ key }) => `<td class="mark">${cellValue(row.marks.get(key))}</td>`).join('');
+          return `<tr><td>${rowStart + index + 1}</td><td class="student">${escapeHtml(row.studentName)}</td><td class="section">${escapeHtml(row.sectionName)}</td>${marks}${row.summaryHtml}</tr>`;
         }).join('');
         pages.push(`<section class="sheet"><table><colgroup>${cols}</colgroup><thead>
           <tr class="school-heading"><th colspan="${widths.length}">${escapeHtml(schoolName || 'School')}</th></tr>
@@ -117,7 +171,7 @@ export function buildSpecialMarksPrint({ schoolName, exam, sections }) {
       .maximum th{font-size:6.4pt}th.percentage{font-size:4pt;white-space:nowrap}
       td{height:6.05mm;white-space:nowrap}tr{break-inside:avoid;page-break-inside:avoid}
       td.student{background:#9fc5e8;text-transform:uppercase;font-size:6.3pt;font-weight:700;white-space:normal;overflow-wrap:anywhere}
-      td.section{font-weight:700}td.mark{font-family:Arial,sans-serif;font-size:8.3pt}
+      td.section{font-weight:700;white-space:normal;overflow-wrap:anywhere}td.mark{font-family:Arial,sans-serif;font-size:8.3pt}
       td.total,td.rank,td.outcome{font-style:italic;font-weight:700}td.total{background:#d9d2e9;font-size:9.4pt}
       td.rank{background:#ffe599;font-size:9pt}td.outcome{background:#b6d7a8;font-size:7.4pt}
       th.verdict,td.verdict{text-align:left;padding-left:.55mm;font-style:italic}th.verdict{text-transform:none}td.verdict{white-space:normal}
