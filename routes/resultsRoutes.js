@@ -71,6 +71,7 @@ import {
   classifyMarksResult,
 } from '../utils/resultWorkbooks.js';
 import { buildAssessmentMarksPrint } from '../utils/assessmentMarksPrint.js';
+import { buildSpecialMarksPrint } from '../utils/specialMarksPrint.js';
 import { ASSESSMENT_PRINT_MARKS_MODES, assessmentPrintSubjects } from '../services/assessmentPrintMarksService.js';
 import { resolveFormativePrintPapers } from '../services/assessmentPrintPapersService.js';
 import { isSecondaryAssessmentClass, prepareSummativeMarksSection, summativeFormativeKeys, usesSummativeMarksRegister } from '../services/summativeMarksPrintService.js';
@@ -1990,14 +1991,14 @@ router.get('/accounts/exams/:examId/marks/export', requireAuth, requireRole('acc
   const { examId } = req.params;
   if (!UUID_RE.test(examId)) return res.status(400).json({ error: 'Invalid examId' });
   const classId = typeof req.query.class_id === 'string' ? req.query.class_id.trim() : '';
-  const sectionId = typeof req.query.section_id === 'string' ? req.query.section_id.trim() : '';
+  const sectionId = typeof req.query.section_id === 'string' ? req.query.section_id.trim().toLowerCase() : '';
   const resultStatus = typeof req.query.result_status === 'string'
     ? req.query.result_status.trim().toLowerCase()
     : 'all';
   const format = req.query.format || 'xlsx';
   if (!['xlsx', 'print'].includes(format)) return res.status(400).json({ error: 'Invalid format' });
-  const clientPrint = format === 'print' && req.query.renderer === 'client';
-  const marksMode = format === 'print' && !clientPrint ? req.query.marks_mode ?? 'original' : 'original';
+  const wantsClientPrint = format === 'print' && req.query.renderer === 'client';
+  const marksMode = format === 'print' && !wantsClientPrint ? req.query.marks_mode ?? 'original' : 'original';
   if (!ASSESSMENT_PRINT_MARKS_MODES.includes(marksMode)) return res.status(400).json({ error: 'Invalid marks_mode' });
   if (classId && !UUID_RE.test(classId)) return res.status(400).json({ error: 'Invalid class_id' });
   if (sectionId && !UUID_RE.test(sectionId)) return res.status(400).json({ error: 'Invalid section_id' });
@@ -2019,7 +2020,7 @@ router.get('/accounts/exams/:examId/marks/export', requireAuth, requireRole('acc
     `,
     sql`
       SELECT
-        class_section.id, class_section.class_id, class_section.academic_year_id,
+        class_section.id, class_section.class_id, class_section.section_id, class_section.academic_year_id,
         class.name AS class_name, section.name AS section_name,
         year.code AS academic_year,
         COALESCE(NULLIF(teacher_person.display_name, ''), class_teacher.staff_code, '') AS teacher_name
@@ -2052,7 +2053,7 @@ router.get('/accounts/exams/:examId/marks/export', requireAuth, requireRole('acc
             AND configured_paper.deleted_at IS NULL
         )
         ${classId ? sql`AND class_section.class_id = ${classId}` : sql``}
-        ${sectionId ? sql`AND class_section.section_id = ${sectionId}` : sql``}
+        ${sectionId ? sql`AND (exam.exam_type = 'special' OR class_section.section_id = ${sectionId})` : sql``}
       ORDER BY class.name, section.name
     `,
     sql`
@@ -2122,7 +2123,7 @@ router.get('/accounts/exams/:examId/marks/export', requireAuth, requireRole('acc
             AND configured_paper.deleted_at IS NULL
         )
         ${classId ? sql`AND class_section.class_id = ${classId}` : sql``}
-        ${sectionId ? sql`AND class_section.section_id = ${sectionId}` : sql``}
+        ${sectionId ? sql`AND (exam.exam_type = 'special' OR class_section.section_id = ${sectionId})` : sql``}
       ORDER BY class_section.id, enrollment.roll_number NULLS LAST, student.admission_no, person.display_name, paper.id
     `,
     sql`
@@ -2154,20 +2155,26 @@ router.get('/accounts/exams/:examId/marks/export', requireAuth, requireRole('acc
             AND selected_class_section.class_id = ${classId}
             AND selected_class_section.deleted_at IS NULL
         )` : sql``}
-        ${sectionId ? sql`AND EXISTS (
+        ${sectionId ? sql`AND (exam.exam_type = 'special' OR EXISTS (
           SELECT 1 FROM class_sections selected_section
           WHERE selected_section.id = enrollment.class_section_id
             AND selected_section.school_id = ${req.schoolId}
             AND selected_section.section_id = ${sectionId}
             AND selected_section.deleted_at IS NULL
-        )` : sql``}
+        ))` : sql``}
       GROUP BY enrollment.class_section_id, enrollment.student_id
     `,
     sql`SELECT name FROM schools WHERE id = ${req.schoolId} LIMIT 1`,
   ]);
 
   if (!exam) return res.status(404).json({ error: 'Exam not found' });
-  if (classSections.length === 0) return res.status(409).json({ error: 'No class sections match the selected filters' });
+  const specialExam = exam.exam_type === 'special';
+  const clientPrint = wantsClientPrint && !specialExam;
+  const selectedSections = classSections.filter((section) => !sectionId || String(section.section_id) === sectionId);
+  if (selectedSections.length === 0) return res.status(409).json({ error: 'No class sections match the selected filters' });
+  const selectedSectionIds = new Set(selectedSections.map((section) => section.id));
+  const selectedClassIds = new Set(selectedSections.map((section) => section.class_id));
+  const cohortSections = specialExam ? classSections.filter((section) => selectedClassIds.has(section.class_id)) : selectedSections;
 
   const normalizedPapers = papers.map((paper) => ({
     ...paper,
@@ -2187,7 +2194,7 @@ router.get('/accounts/exams/:examId/marks/export', requireAuth, requireRole('acc
     `${row.class_section_id}:${row.student_id}`,
     row.attendance_percentage,
   ]));
-  const studentsBySection = new Map(classSections.map((section) => [String(section.id), new Map()]));
+  const studentsBySection = new Map(cohortSections.map((section) => [String(section.id), new Map()]));
   for (const row of markRows) {
     const sectionStudents = studentsBySection.get(String(row.class_section_id));
     if (!sectionStudents) continue;
@@ -2218,7 +2225,7 @@ router.get('/accounts/exams/:examId/marks/export', requireAuth, requireRole('acc
   }
 
   const rankingMethod = await getRequestedRankingMethod(req);
-  const exportSections = classSections.map((classSection) => {
+  const rankedSections = cohortSections.map((classSection) => {
     let sectionPapers = selectEffectiveSectionPapers(
       papersByClass.get(String(classSection.class_id)) || [],
       classSection.id
@@ -2239,7 +2246,7 @@ router.get('/accounts/exams/:examId/marks/export', requireAuth, requireRole('acc
         [...(studentsBySection.get(String(classSection.id)) || new Map()).values()]);
     }
     const students = [...(studentsBySection.get(String(classSection.id)) || new Map()).values()].map((student) => {
-      const subjects = assessmentPrintSubjects(sectionPapers, student.subjects, marksMode);
+      const subjects = assessmentPrintSubjects(sectionPapers, student.subjects, specialExam ? 'original' : marksMode);
       const totals = summarizeStudentMarks({ papers: sectionPapers, subjects });
       const classification = classifyMarksResult(sectionPapers, subjects);
       return {
@@ -2249,47 +2256,78 @@ router.get('/accounts/exams/:examId/marks/export', requireAuth, requireRole('acc
         total_max: totals.total_max,
         percentage: totals.percentage,
         completed_subjects: totals.entered_subjects,
+        is_complete: totals.is_complete,
         ...classification,
+        result_status: specialExam && !totals.is_complete ? 'Incomplete' : classification.result_status,
         attendance_percentage: attendanceByStudent.get(`${classSection.id}:${student.student_id}`) ?? null,
       };
     });
-    const ranked = rankResultRows(students.filter((student) => student.percentage != null), rankingMethod);
+    const ranked = rankResultRows(students.filter((student) =>
+      student.percentage != null && (!specialExam || student.is_complete)), rankingMethod);
     const rankByStudent = new Map(ranked.map((student) => [String(student.student_id), student.rank]));
     const rankedStudents = students.map((student) => ({
       ...student,
       rank: rankByStudent.get(String(student.student_id)) ?? null,
     }));
-    const filteredStudents = rankedStudents.filter((student) => {
+    return {
+      classSection,
+      teacherName: classSection.teacher_name,
+      papers: sectionPapers,
+      displayPapers: displayAssessmentPapers(sectionPapers, rankedStudents),
+      students: rankedStudents,
+    };
+  });
+  const completeClassRanks = new Map();
+  if (specialExam) {
+    // Include the full class cohort before limiting the sections and verdicts shown in the file.
+    const cohorts = new Map();
+    for (const { classSection, students } of rankedSections) {
+      const classKey = classSection.class_id;
+      if (!cohorts.has(classKey)) cohorts.set(classKey, []);
+      for (const student of students) {
+        if (student.rank == null) continue;
+        const { student_id, admission_no, percentage, attendance_percentage } = student;
+        cohorts.get(classKey).push({ student_id, admission_no, percentage, attendance_percentage, class_section_id: classSection.id });
+      }
+    }
+    for (const cohort of cohorts.values()) {
+      for (const row of rankResultRows(cohort, rankingMethod)) {
+        completeClassRanks.set(`${row.class_section_id}:${row.student_id}`, row.rank);
+      }
+    }
+  }
+  const exportSections = rankedSections.filter(({ classSection }) => selectedSectionIds.has(classSection.id)).map((section) => {
+    if (clientPrint || format === 'print' && usesSummativeMarksRegister(exam, section.classSection)) return section;
+    const students = section.students.filter((student) => {
       if (resultStatus === 'all') return true;
       if (resultStatus === 'pass') return student.result_status === 'Pass';
       if (resultStatus === 'fail') return student.result_status.startsWith('Fail');
       if (resultStatus === 'absent') return student.has_absence;
       return student.result_status === 'Incomplete';
     });
-    return {
-      classSection,
-      teacherName: classSection.teacher_name,
-      papers: sectionPapers,
-      displayPapers: displayAssessmentPapers(sectionPapers, rankedStudents),
-      students: format === 'print' && usesSummativeMarksRegister(exam, classSection) ? rankedStudents : filteredStudents,
-    };
+    return { ...section, students: specialExam ? students.map((student) => ({
+      ...student, complete_class_rank: completeClassRanks.get(`${section.classSection.id}:${student.student_id}`) ?? null,
+    })) : students };
   });
 
-  const selectedClass = classSections[0]?.class_name;
-  const selectedSection = classSections.length === 1 ? classSections[0]?.section_name : null;
+  const selectedClass = selectedSections[0]?.class_name;
+  const selectedSection = selectedSections.length === 1 ? selectedSections[0]?.section_name : null;
   const resultLabel = {
     all: 'All results', pass: 'Passed students', fail: 'Failed students',
     absent: 'Students absent in one or more subjects', incomplete: 'Incomplete mark entries',
   }[resultStatus];
   const filterLabel = [
     classId ? `Class: ${selectedClass}` : 'All classes',
-    sectionId ? `Section: ${selectedSection || classSections[0]?.section_name || ''}` : 'All sections',
+    sectionId ? `Section: ${selectedSections[0]?.section_name || ''}` : 'All sections',
     `Result: ${resultLabel}`,
   ].join(' · ');
 
   if (format === 'print') {
+    if (specialExam) {
+      return sendSuccess(res, req.schoolId, buildSpecialMarksPrint({ schoolName: school?.name, exam, sections: exportSections }));
+    }
     if (!['fa_results', 'sa_results'].includes(exam.exam_type)) {
-      return res.status(400).json({ error: 'Assessment print formats are available for formative and summative assessments' });
+      return res.status(400).json({ error: 'Print is available for formative, summative and Special Exams' });
     }
     let printSections = exportSections;
     let formativeRows = [];

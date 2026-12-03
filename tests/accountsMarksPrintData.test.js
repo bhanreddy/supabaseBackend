@@ -9,6 +9,7 @@ import { assessmentPrintSubjects } from '../services/assessmentPrintMarksService
 import { summarizeStudentMarks, displayAssessmentPapers } from '../services/marksTotalsService.js';
 import { classifyMarksResult } from '../utils/resultWorkbooks.js';
 import { rankResultRows } from '../services/resultRankingService.js';
+import { buildSpecialMarksPrint } from '../utils/specialMarksPrint.js';
 
 // Exercise the actual route handler with an in-memory SQL boundary. Loading
 // the application router would initialize production infrastructure; this
@@ -21,6 +22,62 @@ const selectionStart = selectionSource.indexOf('export function selectEffectiveS
 const selectionEnd = selectionSource.indexOf('\n/**', selectionStart);
 const schoolId = '11111111-1111-4111-8111-111111111111';
 const examId = '22222222-2222-4222-8222-222222222222';
+
+test('Special Exam export ranks across the full class before applying section and verdict filters', async () => {
+  const sectionA = '33333333-3333-4333-8333-333333333333';
+  const sections = [
+    { id: '8A', class_id: '8', section_id: sectionA, class_name: '8', section_name: 'A' },
+    { id: '8B', class_id: '8', section_id: 'section-b', class_name: '8', section_name: 'B' },
+    { id: '9A', class_id: '9', section_id: sectionA, class_name: '9', section_name: 'A' },
+  ];
+  const papers = ['8', '9'].map((class_id) => ({ class_id, subject_id: 'math', subject_name: 'Math',
+    exam_subject_id: `math-${class_id}`, assessment_schema: 'consolidated', max_marks: '100' }));
+  const marks = [['8A', 'Fails', 24], ['8A', 'Passes', 91], ['8B', 'Other section', 98], ['9A', 'Other class', 100]]
+    .map(([class_section_id, student_name, marks_obtained]) => ({
+      class_section_id, student_id: student_name, student_name, marks_obtained, mark_id: student_name,
+      exam_subject_id: `math-${class_section_id[0]}`, max_marks: '100', passing_marks: '35',
+    }));
+  const sql = (strings, ...values) => {
+    const query = strings.join('?').trim();
+    if (!query || query.startsWith('AND ')) {
+      if (values.includes(sectionA)) assert.match(query, /exam\.exam_type = 'special' OR/);
+      return { fragment: query, values };
+    }
+    assert.match(query, /^SELECT\b/);
+    assert.ok(values.includes(schoolId));
+    if (query.includes('exam.id, exam.name')) return [{ id: examId, name: 'Special', exam_type: 'special' }];
+    if (query.includes('COALESCE(NULLIF(teacher_person')) return sections;
+    if (query.includes('subject.name AS subject_name')) return papers;
+    if (query.includes('mark.id AS mark_id')) return marks;
+    if (query.includes('attendance_percentage')) return [];
+    if (query.includes('SELECT name FROM schools')) return [{ name: 'School' }];
+    throw new Error(`Unexpected read: ${query}`);
+  };
+  let handler;
+  const context = {
+    router: { get: (_path, ...handlers) => { handler = handlers.at(-1); } },
+    requireAuth: () => {}, requireRole: () => () => {}, asyncHandler: (fn) => fn,
+    UUID_RE: /^[0-9a-f-]{36}$/i, ACTIVE_STUDENT_STATUS_ID: 'active', sql,
+    ASSESSMENT_PRINT_MARKS_MODES: ['original', 'passing_criteria'], getRequestedRankingMethod: async () => 'competition',
+    usesSummativeMarksRegister, assessmentPrintSubjects, summarizeStudentMarks, classifyMarksResult,
+    rankResultRows, displayAssessmentPapers, sendSuccess, buildSpecialMarksPrint,
+    buildSchoolMarksWorkbook: ({ sections: exportSections }) => exportSections,
+  };
+  vm.runInNewContext(selectionSource.slice(selectionStart, selectionEnd).replace('export ', '')
+    + '\n' + source.slice(start, end), context);
+  const res = { status: () => res, json: (body) => body, setHeader: () => {}, send: (body) => body };
+  const query = { section_id: sectionA, result_status: 'fail' };
+  const selected = await handler({ schoolId, params: { examId }, query }, res);
+  assert.equal(selected.length, 2);
+  assert.equal(selected[0].students.length, 1);
+  assert.equal(selected[0].students[0].rank, 2);
+  assert.equal(selected[0].students[0].complete_class_rank, 3);
+  assert.equal(selected[1].students.length, 0);
+  const { data } = await handler({ schoolId, params: { examId }, query: { ...query, format: 'print' } }, res);
+  assert.equal(data.pdf_orientation, 'portrait');
+  assert.match(data.html, /<td class="rank">2<\/td><td class="rank">3<\/td>.*<td class="verdict outcome">Fail<\/td>/);
+  assert.doesNotMatch(data.html, /Other section|>Passes</);
+});
 
 for (const summative of [false, true]) {
   test(`client ${summative ? 'SA' : 'FA'} print payload preserves saved precision and every cohort row without any writes`, async () => {
