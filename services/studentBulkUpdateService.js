@@ -539,7 +539,7 @@ const loadStudentRows = async (db, schoolId, admissionNumbers) => {
     LEFT JOIN blood_groups bg ON bg.id = s.blood_group_id
     WHERE s.school_id = ${schoolId}
       AND s.deleted_at IS NULL
-      AND s.admission_no = ANY(${db.array(admissionNumbers)}::varchar[])
+      AND s.admission_no = ANY(${admissionNumbers}::varchar[])
   `;
 };
 
@@ -691,7 +691,7 @@ export async function validateStudentBulkUpdateRows(db, {
           FROM students
           WHERE school_id = ${schoolId}
             AND deleted_at IS NULL
-            AND admission_no = ANY(${db.array(desiredValues)}::varchar[])
+            AND admission_no = ANY(${desiredValues}::varchar[])
         `;
     } else if (field.key === 'pen_number') {
       conflicts = await db`
@@ -699,7 +699,7 @@ export async function validateStudentBulkUpdateRows(db, {
           FROM students
           WHERE school_id = ${schoolId}
             AND deleted_at IS NULL
-            AND pen_number = ANY(${db.array(desiredValues)}::varchar[])
+            AND pen_number = ANY(${desiredValues}::varchar[])
         `;
     } else if (field.key === 'aadhaar_number') {
       conflicts = await db`
@@ -707,7 +707,7 @@ export async function validateStudentBulkUpdateRows(db, {
           FROM students
           WHERE school_id = ${schoolId}
             AND deleted_at IS NULL
-            AND aadhaar_number = ANY(${db.array(desiredValues)}::varchar[])
+            AND aadhaar_number = ANY(${desiredValues}::varchar[])
         `;
     } else {
       conflicts = await db`
@@ -715,7 +715,7 @@ export async function validateStudentBulkUpdateRows(db, {
           FROM students
           WHERE school_id = ${schoolId}
             AND deleted_at IS NULL
-            AND apar_number = ANY(${db.array(desiredValues)}::varchar[])
+            AND apar_number = ANY(${desiredValues}::varchar[])
         `;
     }
     const conflictMap = new Map(conflicts.map((entry) => [String(entry.value), String(entry.id)]));
@@ -776,16 +776,16 @@ async function insertPreviewRows(tx, batchId, schoolId, rows) {
         u.status,
         u.error_message
       FROM unnest(
-        ${tx.array(chunk.map((row) => row.rowNumber))}::int[],
-        ${tx.array(chunk.map((row) => row.admissionNo || null))}::text[],
-        ${tx.array(chunk.map((row) => row.rawValue || null))}::text[],
-        ${tx.array(chunk.map((row) => row.normalizedValue))}::text[],
-        ${tx.array(chunk.map((row) => row.newDisplayValue))}::text[],
-        ${tx.array(chunk.map((row) => row.currentValue))}::text[],
-        ${tx.array(chunk.map((row) => row.studentId))}::uuid[],
-        ${tx.array(chunk.map((row) => row.personId))}::uuid[],
-        ${tx.array(chunk.map((row) => row.status))}::text[],
-        ${tx.array(chunk.map((row) => row.errorMessage))}::text[]
+        ${chunk.map((row) => row.rowNumber)}::int[],
+        ${chunk.map((row) => row.admissionNo || null)}::text[],
+        ${chunk.map((row) => row.rawValue || null)}::text[],
+        ${chunk.map((row) => row.normalizedValue)}::text[],
+        ${chunk.map((row) => row.newDisplayValue)}::text[],
+        ${chunk.map((row) => row.currentValue)}::text[],
+        ${chunk.map((row) => row.studentId)}::uuid[],
+        ${chunk.map((row) => row.personId)}::uuid[],
+        ${chunk.map((row) => row.status)}::text[],
+        ${chunk.map((row) => row.errorMessage)}::text[]
       ) AS u(
         row_number, admission_no, raw_value, normalized_value,
         new_display_value, current_value, student_id, person_id,
@@ -991,8 +991,8 @@ async function applyScalarUpdates(tx, schoolId, field, rows) {
       UPDATE students AS target
       SET ${tx(field.column)} = ${typedValue}
       FROM unnest(
-        ${tx.array(studentIds)}::uuid[],
-        ${tx.array(values)}::text[]
+        ${studentIds}::uuid[],
+        ${values}::text[]
       ) AS u(student_id, value)
       WHERE target.id = u.student_id
         AND target.school_id = ${schoolId}
@@ -1007,8 +1007,8 @@ async function applyScalarUpdates(tx, schoolId, field, rows) {
     SET ${tx(field.column)} = ${typedValue}
     FROM students s
     JOIN unnest(
-      ${tx.array(studentIds)}::uuid[],
-      ${tx.array(values)}::text[]
+      ${studentIds}::uuid[],
+      ${values}::text[]
     ) AS u(student_id, value) ON u.student_id = s.id
     WHERE target.id = s.person_id
       AND target.school_id = ${schoolId}

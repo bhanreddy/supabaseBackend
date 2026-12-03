@@ -408,7 +408,7 @@ export async function notifyBoardingStopDeparted(
       ) attendance ON TRUE
       WHERE stu.school_id = ${schoolId}
         AND stu.deleted_at IS NULL
-        AND stu.id = ANY(${db.array(studentIds)}::uuid[])
+        AND stu.id = ANY(${studentIds}::uuid[])
       ORDER BY person.display_name ASC
     `;
 

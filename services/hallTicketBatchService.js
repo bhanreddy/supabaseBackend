@@ -465,7 +465,7 @@ async function loadFeeAndHistory(db, bundle) {
     JOIN fee_structures fs ON fs.id = sf.fee_structure_id
     JOIN fee_types ft ON ft.id = fs.fee_type_id
     WHERE sf.school_id = ${bundle.schoolId}
-      AND sf.student_id = ANY(${db.array(studentIds)}::uuid[])
+      AND sf.student_id = ANY(${studentIds}::uuid[])
   `;
 
   const historyRows = await db`
@@ -479,7 +479,7 @@ async function loadFeeAndHistory(db, bundle) {
     JOIN exam_hall_ticket_batches b ON b.id = bs.batch_id AND b.school_id = bs.school_id
     WHERE b.school_id = ${bundle.schoolId}
       AND b.exam_id = ${bundle.examId}
-      AND bs.student_id = ANY(${db.array(studentIds)}::uuid[])
+      AND bs.student_id = ANY(${studentIds}::uuid[])
   `;
 
   return { feeRows, historyRows };

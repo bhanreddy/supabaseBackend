@@ -649,6 +649,7 @@ export async function recordAdminAttendanceBatch({
   rows,
   reason,
   idempotencyKey,
+  legacySubmission = false,
   ipAddress,
   userAgent,
 }) {
@@ -677,7 +678,7 @@ export async function recordAdminAttendanceBatch({
   const targetIds = normalized.map((row) => row.staffId);
   const targetStaff = await sql`
     SELECT id, person_id FROM staff
-    WHERE id = ANY(${sql.array(targetIds)}::uuid[])
+    WHERE id = ANY(${targetIds}::uuid[])
       AND school_id = ${schoolId} AND deleted_at IS NULL
   `;
   if (!adminUser || targetStaff.length !== targetIds.length) {
@@ -712,6 +713,12 @@ export async function recordAdminAttendanceBatch({
           AND attendance_date = ${attendanceDate}::date AND deleted_at IS NULL
         FOR UPDATE
       `;
+      // Older sheets resend every row and cannot reuse an idempotency key.
+      // Preserve matching rows, including any verified clock-in or clock-out.
+      if (legacySubmission && previous?.status === row.status) {
+        results.push(previous);
+        continue;
+      }
       const source = previous ? 'admin_correction' : 'admin_manual';
       const [event] = await tx`
         INSERT INTO staff_attendance_events (

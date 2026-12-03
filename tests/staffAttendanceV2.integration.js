@@ -543,6 +543,29 @@ test('manual management remains permission protected and rejects cross-school ta
   })).status, 201);
 });
 
+test('older staff sheets save with an audit reason and leave unchanged retry rows alone', async () => {
+  const target = await manualFixture();
+  const date = (await service.getAuthoritativeTodayAttendance(12, target.staffId, target.personId)).attendance_date;
+  const submit = (status, fields = {}, headers = {}) => fetch(baseUrl.replace('/attendance/v2', '/attendance/staff'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    body: JSON.stringify({ date, attendance: [{ staff_id: target.staffId, status }], ...fields }),
+  });
+
+  assert.equal((await submit('present', {}, { 'x-test-roles': 'teacher' })).status, 403);
+  assert.equal((await submit('present', { reason: 'Missing key' })).status, 400);
+  for (const status of ['present', 'present', 'absent', 'present']) {
+    const response = await submit(status);
+    assert.equal(response.status, 201, await response.clone().text());
+    assert.deepEqual((await response.json()).data.records, [{ staff_id: target.staffId, status }]);
+  }
+
+  const audit = await db`SELECT actor_id, reason FROM staff_attendance_audit_logs
+    WHERE school_id=12 AND target_staff_id=${target.staffId}`;
+  assert.equal(audit.length, 3);
+  assert.ok(audit.every(row => row.actor_id === adminId && row.reason === 'Legacy staff attendance sheet; no reason supplied'));
+});
+
 test('manual marks, signed punches and later manual corrections share one summary and preserve all evidence', async () => {
   const previousStaff = staffId, previousPerson = personId;
   const target = await manualFixture();

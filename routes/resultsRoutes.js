@@ -86,7 +86,7 @@ const canPreviewUnpublishedResults = (req) =>
 const familyResultVisibility = () => sql`
   AND (
     e.results_published = TRUE
-    OR NOT (e.exam_type::text = ANY(${sql.array(RESULT_PUBLICATION_GATED_EXAM_TYPES)}::text[]))
+    OR e.exam_type::text NOT IN ${sql(RESULT_PUBLICATION_GATED_EXAM_TYPES)}
   )
 `;
 
@@ -2326,7 +2326,7 @@ router.get('/accounts/exams/:examId/marks/export', requireAuth, requireRole('acc
           AND mark.school_id = ${req.schoolId}
         WHERE enrollment.school_id = ${req.schoolId} AND enrollment.academic_year_id = ${exam.academic_year_id}
           AND enrollment.status = 'active' AND enrollment.deleted_at IS NULL
-          AND enrollment.class_section_id = ANY(${sql.array(sectionIds)}::uuid[])
+          AND enrollment.class_section_id = ANY(${sectionIds}::uuid[])
         ORDER BY formative.start_date DESC NULLS LAST, formative.created_at DESC, formative.id DESC
       `;
       try {

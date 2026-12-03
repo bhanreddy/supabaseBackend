@@ -1473,8 +1473,8 @@ router.post('/routes/:routeId/stops/reorder', requirePermission('transport.manag
     await tx`
       UPDATE transport_stops ts SET stop_order = u.stop_order
       FROM unnest(
-        ${tx.array(orderedStopIds)}::uuid[],
-        ${tx.array(orders)}::int[]
+        ${orderedStopIds}::uuid[],
+        ${orders}::int[]
       ) AS u(id, stop_order)
       WHERE ts.id = u.id AND ts.school_id = ${req.schoolId}
     `;

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { selfAttendanceAccess } from '../middleware/selfAttendance.js';
 import express from 'express';
 import sql from '../db.js';
@@ -483,7 +484,7 @@ router.post('/', requireAuth, asyncHandler(async (req, res) => {
         AND se.status = 'active'
         AND ${date}::date BETWEEN se.start_date AND COALESCE(se.end_date, '9999-12-31'::date)
         AND se.deleted_at IS NULL
-        AND se.student_id = ANY(${sql.array(studentIds)}::uuid[])
+        AND se.student_id = ANY(${studentIds}::uuid[])
     `;
     if (enrollments.length !== studentIds.length) {
       const validStudentIds = new Set(enrollments.map((e) => String(e.student_id)));
@@ -492,7 +493,7 @@ router.post('/', requireAuth, asyncHandler(async (req, res) => {
         SELECT p.display_name
         FROM students s
         JOIN persons p ON p.id = s.person_id
-        WHERE s.id = ANY(${sql.array(rejectedStudentIds)}::uuid[])
+        WHERE s.id = ANY(${rejectedStudentIds}::uuid[])
           AND s.school_id = ${req.schoolId}
         ORDER BY p.display_name
       `;
@@ -533,8 +534,8 @@ router.post('/', requireAuth, asyncHandler(async (req, res) => {
         NOW(),
         NULL
       FROM unnest(
-        ${sql.array(envIds)}::uuid[],
-        ${sql.array(statuses)}::text[]
+        ${envIds}::uuid[],
+        ${statuses}::text[]
       ) AS u(enrollment_id, status)
       ON CONFLICT (student_enrollment_id, attendance_date)
       WHERE deleted_at IS NULL
@@ -553,7 +554,7 @@ router.post('/', requireAuth, asyncHandler(async (req, res) => {
       SELECT id, status, morning_status, afternoon_status, student_enrollment_id
       FROM daily_attendance
       WHERE school_id = ${req.schoolId}
-        AND student_enrollment_id = ANY(${sql.array(envIds)}::uuid[])
+        AND student_enrollment_id = ANY(${envIds}::uuid[])
         AND attendance_date = ${date}::date
         AND deleted_at IS NULL
     `;
@@ -607,7 +608,7 @@ router.post('/', requireAuth, asyncHandler(async (req, res) => {
         SELECT u.id as user_id, s.id as student_id, 'student'::text as role
         FROM students s
         JOIN users u ON s.person_id = u.person_id AND u.school_id = ${req.schoolId}
-        WHERE s.id = ANY(${sql.array(studentIds)}::uuid[])
+        WHERE s.id = ANY(${studentIds}::uuid[])
           AND s.school_id = ${req.schoolId}
           AND u.account_status = 'active'
 
@@ -617,7 +618,7 @@ router.post('/', requireAuth, asyncHandler(async (req, res) => {
         FROM student_parents sp
         JOIN parents p ON sp.parent_id = p.id AND p.school_id = ${req.schoolId}
         JOIN users u ON p.person_id = u.person_id AND u.school_id = ${req.schoolId}
-        WHERE sp.student_id = ANY(${sql.array(studentIds)}::uuid[])
+        WHERE sp.student_id = ANY(${studentIds}::uuid[])
           AND sp.school_id = ${req.schoolId}
           AND u.account_status = 'active'
       `;
@@ -1139,14 +1140,19 @@ router.get('/staff', requirePermission('attendance.view'), asyncHandler(async (r
 /**
  * POST /attendance/staff
  * Mark staff attendance (bulk)
- * Body: { date, attendance: [{ staff_id, status }] }
+ * Body: { date, attendance: [{ staff_id, status }], reason?, idempotency_key? }
  */
 router.post('/staff', requirePermission('staff_attendance.manage'), asyncHandler(async (req, res) => {
-  const { date, attendance, reason, idempotency_key } = req.body;
+  const { date, attendance, reason, idempotency_key } = req.body || {};
+  const legacySubmission = reason === undefined && idempotency_key === undefined;
 
-  if (!date || !attendance || !Array.isArray(attendance) || !reason || !idempotency_key) {
+  if (!date || !Array.isArray(attendance)) {
+    return res.status(400).json({ error: 'date and attendance array are required' });
+  }
+  if (!legacySubmission && (typeof reason !== 'string' || !reason.trim() ||
+      typeof idempotency_key !== 'string' || !idempotency_key.trim())) {
     return res.status(400).json({
-      error: 'date, attendance array, reason, and idempotency_key are required'
+      error: 'reason and idempotency_key must both be provided'
     });
   }
 
@@ -1163,8 +1169,9 @@ router.post('/staff', requirePermission('staff_attendance.manage'), asyncHandler
       adminUserId: markedBy,
       attendanceDate: date,
       rows,
-      reason,
-      idempotencyKey: idempotency_key,
+      reason: legacySubmission ? 'Legacy staff attendance sheet; no reason supplied' : reason,
+      idempotencyKey: legacySubmission ? randomUUID() : idempotency_key,
+      legacySubmission,
       ipAddress: req.ip,
       userAgent: req.headers['user-agent'],
     });

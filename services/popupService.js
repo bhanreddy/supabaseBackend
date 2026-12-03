@@ -156,7 +156,7 @@ async function feePendingForStudents(schoolId, studentIds = []) {
       SELECT 1
       FROM student_fees sf
       WHERE sf.school_id = ${schoolId}
-        AND sf.student_id = ANY(${sql.array(studentIds)}::uuid[])
+        AND sf.student_id = ANY(${studentIds}::uuid[])
         AND sf.deleted_at IS NULL
         AND GREATEST(sf.amount_due - COALESCE(sf.discount, 0) - COALESCE(sf.amount_paid, 0), 0) > 0
     ) AS pending
@@ -202,7 +202,7 @@ async function loadStatesByPopupIds(schoolId, userId, popupIds) {
     FROM popup_user_states
     WHERE school_id = ${schoolId}
       AND user_id = ${userId}
-      AND popup_id = ANY(${sql.array(popupIds)}::uuid[])
+      AND popup_id = ANY(${popupIds}::uuid[])
   `;
   return new Map(rows.map((row) => [String(row.popup_id), row]));
 }
@@ -256,7 +256,7 @@ export async function listEligiblePopups(schoolId, user, { sessionId = null, tim
           FROM popups
           WHERE school_id = ${parsedSchoolId}
             AND deleted_at IS NULL
-            AND id = ANY(${sql.array([...testIds])}::uuid[])
+            AND id = ANY(${[...testIds]}::uuid[])
         `
       : [];
 
@@ -852,7 +852,7 @@ async function usersForRoleGroup(schoolId, group) {
     WHERE u.school_id = ${schoolId}
       AND u.account_status = 'active'
       AND u.deleted_at IS NULL
-      AND r.code = ANY(${sql.array(codes)})
+      AND r.code = ANY(${codes})
   `;
 }
 
@@ -865,7 +865,7 @@ export async function estimateRecipientIds(schoolId, targetingInput) {
     const rows = await sql`
       SELECT id FROM users
       WHERE school_id = ${parsedSchoolId}
-        AND id = ANY(${sql.array(targeting.user_ids)}::uuid[])
+        AND id = ANY(${targeting.user_ids}::uuid[])
         AND account_status = 'active'
         AND deleted_at IS NULL
     `;
@@ -894,11 +894,11 @@ export async function estimateRecipientIds(schoolId, targetingInput) {
       WHERE u.school_id = ${parsedSchoolId}
         AND u.account_status = 'active'
         AND u.deleted_at IS NULL
-        AND u.id = ANY(${sql.array([...ids])}::uuid[])
-        ${targeting.class_ids.length ? sql`AND cs.class_id = ANY(${sql.array(targeting.class_ids)}::uuid[])` : sql``}
-        ${targeting.section_ids.length ? sql`AND cs.section_id = ANY(${sql.array(targeting.section_ids)}::uuid[])` : sql``}
-        ${targeting.student_ids.length ? sql`AND s.id = ANY(${sql.array(targeting.student_ids)}::uuid[])` : sql``}
-        ${targeting.route_ids.length ? sql`AND st.route_id = ANY(${sql.array(targeting.route_ids)}::uuid[])` : sql``}
+        AND u.id = ANY(${[...ids]}::uuid[])
+        ${targeting.class_ids.length ? sql`AND cs.class_id = ANY(${targeting.class_ids}::uuid[])` : sql``}
+        ${targeting.section_ids.length ? sql`AND cs.section_id = ANY(${targeting.section_ids}::uuid[])` : sql``}
+        ${targeting.student_ids.length ? sql`AND s.id = ANY(${targeting.student_ids}::uuid[])` : sql``}
+        ${targeting.route_ids.length ? sql`AND st.route_id = ANY(${targeting.route_ids}::uuid[])` : sql``}
     `;
     ids = new Set(scoped.map((row) => String(row.id)));
   }

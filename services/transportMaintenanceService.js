@@ -112,14 +112,14 @@ async function closeOvernightTripsInTransaction(schoolId,db) {
     SET status = CASE WHEN status = 'arrived' THEN 'completed' ELSE 'skipped' END,
         departure_time = COALESCE(departure_time, now())
     WHERE school_id = ${schoolId}
-      AND trip_id = ANY(${db.array(ids)}::uuid[])
+      AND trip_id = ANY(${ids}::uuid[])
       AND status IN ('pending', 'arrived')
   `;
   await db`
     UPDATE trips
     SET status = 'completed', ended_at = COALESCE(ended_at, now()), close_reason='overnight_timeout'
     WHERE school_id = ${schoolId}
-      AND id = ANY(${db.array(ids)}::uuid[])
+      AND id = ANY(${ids}::uuid[])
       AND status IN ('active', 'in_progress')
   `;
   return ids.length;

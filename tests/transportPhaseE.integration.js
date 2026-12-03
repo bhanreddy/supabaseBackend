@@ -53,7 +53,7 @@ async function run() {
       const history = await tx`
         SELECT latitude, recorded_at FROM bus_trip_history
         WHERE school_id = ${bus.school_id} AND bus_id = ${bus.id}
-          AND recorded_at = ANY(${tx.array([oldestAt, middleAt, newestAt])}::timestamptz[])
+          AND recorded_at = ANY(${[oldestAt, middleAt, newestAt]}::timestamptz[])
         ORDER BY recorded_at ASC
       `;
       assert.deepEqual(history.map((row) => Number(row.latitude)), [17.1, 17.2, 17.3]);

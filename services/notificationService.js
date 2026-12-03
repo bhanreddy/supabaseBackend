@@ -209,7 +209,7 @@ export async function sendTransportNotification(studentIds, eventKey, templateVa
   try {
     const parentLinks = await db`
       SELECT DISTINCT sp.student_id, u.id AS user_id
-      FROM unnest(${db.array(studentIds)}::uuid[]) AS sid(student_id)
+      FROM unnest(${studentIds}::uuid[]) AS sid(student_id)
       JOIN student_parents sp
         ON sp.student_id = sid.student_id
         AND sp.school_id = ${schoolId}

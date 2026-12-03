@@ -118,7 +118,7 @@ const loadStudentMap = async (db, schoolId, admissionNumbers) => {
     JOIN persons p ON s.person_id = p.id
     WHERE s.school_id = ${schoolId}
       AND s.deleted_at IS NULL
-      AND s.admission_no = ANY(${db.array(admissionNumbers)}::varchar[])
+      AND s.admission_no = ANY(${admissionNumbers}::varchar[])
   `;
   return new Map(rows.map((r) => [String(r.admission_no), r]));
 };
@@ -232,17 +232,17 @@ const insertImportRowsBulk = async (tx, batchId, schoolId, rows) => {
       u.error_message,
       u.warning_message
     FROM unnest(
-      ${tx.array(rows.map((r) => r.rowNumber))}::int[],
-      ${tx.array(rows.map((r) => r.fullName))}::text[],
-      ${tx.array(rows.map((r) => r.admissionNo))}::text[],
-      ${tx.array(rows.map((r) => r.stopName))}::text[],
-      ${tx.array(rows.map((r) => r.studentId))}::uuid[],
-      ${tx.array(rows.map((r) => r.stopId))}::uuid[],
-      ${tx.array(rows.map((r) => r.routeId))}::uuid[],
-      ${tx.array(rows.map((r) => r.routeName))}::text[],
-      ${tx.array(rows.map((r) => r.status))}::text[],
-      ${tx.array(rows.map((r) => r.errorMessage))}::text[],
-      ${tx.array(rows.map((r) => r.warningMessage))}::text[]
+      ${rows.map((r) => r.rowNumber)}::int[],
+      ${rows.map((r) => r.fullName)}::text[],
+      ${rows.map((r) => r.admissionNo)}::text[],
+      ${rows.map((r) => r.stopName)}::text[],
+      ${rows.map((r) => r.studentId)}::uuid[],
+      ${rows.map((r) => r.stopId)}::uuid[],
+      ${rows.map((r) => r.routeId)}::uuid[],
+      ${rows.map((r) => r.routeName)}::text[],
+      ${rows.map((r) => r.status)}::text[],
+      ${rows.map((r) => r.errorMessage)}::text[],
+      ${rows.map((r) => r.warningMessage)}::text[]
     ) AS u(
       row_number, full_name, admission_no, stop_name,
       student_id, stop_id, route_id, route_name,
@@ -330,10 +330,10 @@ const upsertAssignmentsChunk = async (tx, schoolId, academicYearId, rows) => {
       ${academicYearId},
       TRUE
     FROM unnest(
-      ${tx.array(studentIds)}::uuid[],
-      ${tx.array(routeIds)}::uuid[],
-      ${tx.array(stopIds)}::uuid[],
-      ${tx.array(busIds)}::uuid[]
+      ${studentIds}::uuid[],
+      ${routeIds}::uuid[],
+      ${stopIds}::uuid[],
+      ${busIds}::uuid[]
     ) AS u(student_id, route_id, stop_id, bus_id)
     ON CONFLICT (student_id, academic_year_id)
     DO UPDATE SET
@@ -395,7 +395,7 @@ export const commitImportBatch = async (db, { schoolId, batchId }) => {
       SELECT id FROM students
       WHERE school_id = ${schoolId}
         AND deleted_at IS NULL
-        AND id = ANY(${db.array(studentIds)}::uuid[])
+        AND id = ANY(${studentIds}::uuid[])
     `,
     db`
       SELECT ts.id, tr.id AS route_id, tr.bus_id
@@ -404,7 +404,7 @@ export const commitImportBatch = async (db, { schoolId, batchId }) => {
       WHERE ts.school_id = ${schoolId}
         AND ts.deleted_at IS NULL
         AND tr.deleted_at IS NULL
-        AND ts.id = ANY(${db.array(stopIds)}::uuid[])
+        AND ts.id = ANY(${stopIds}::uuid[])
     `,
   ]);
 
@@ -447,7 +447,7 @@ export const commitImportBatch = async (db, { schoolId, batchId }) => {
       await tx`
         UPDATE transport_import_rows
         SET status = 'success'
-        WHERE id = ANY(${tx.array(chunkRowIds)}::uuid[])
+        WHERE id = ANY(${chunkRowIds}::uuid[])
           AND school_id = ${schoolId}
       `;
     }
@@ -457,7 +457,7 @@ export const commitImportBatch = async (db, { schoolId, batchId }) => {
         UPDATE transport_import_rows
         SET status = 'failed',
             error_message = COALESCE(error_message, 'Student or stop no longer available at commit time')
-        WHERE id = ANY(${tx.array(failedRowIds)}::uuid[])
+        WHERE id = ANY(${failedRowIds}::uuid[])
           AND school_id = ${schoolId}
       `;
     }

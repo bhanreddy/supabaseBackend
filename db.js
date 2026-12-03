@@ -22,16 +22,15 @@ const sql = postgres(config.databaseUrl, {
     connect_timeout: config.database.connectTimeoutSeconds,
     max_lifetime: 60 * 30,
     max: config.database.poolMax,
-    prepare: false, // Required for PgBouncer / Transaction pooler mode
-    // Required alongside `prepare: false` for PgBouncer/Supavisor transaction pooling.
-    // postgres.js pipelines queued queries onto an already-busy connection by default
-    // (max_pipeline: 100). A transaction-mode pooler can reassign the backend
-    // connection between pipelined queries, so keep exactly one in-flight query per
-    // connection. `0` is not a valid way to disable pipelining: it prevents the
-    // connection from being returned to the dispatch pool after a query and can make
-    // a later BEGIN run as an unreserved transaction, poisoning unrelated requests.
-    // See https://github.com/porsager/postgres/issues/970
-    max_pipeline: 1
+    // Supavisor transaction mode needs unnamed statements and one query in flight.
+    prepare: false,
+    max_pipeline: 1,
+    // Keep existing date and parameter typing behavior on Postgres.js v4.
+    infer: true,
+    // Recover stalled connections before the public gateway times out.
+    queue_timeout: 8,
+    query_timeout: 15,
+    cancel_timeout: 2
 });
 
 // 2. Supabase Clients

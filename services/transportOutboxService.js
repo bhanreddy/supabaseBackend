@@ -66,7 +66,7 @@ export async function enqueueStopNotification(trip, stopId, type, vars = {}, db 
     JOIN users u ON u.person_id=recipient.person_id AND u.school_id=st.school_id AND u.deleted_at IS NULL AND u.account_status='active'
     WHERE st.school_id=${trip.school_id} AND st.trip_id=${trip.id}
       ${stopId ? db`AND st.stop_id=${stopId}` : db``}
-      ${studentIds ? db`AND st.student_id=ANY(${db.array(studentIds)}::uuid[])` : db``}
+      ${studentIds ? db`AND st.student_id=ANY(${studentIds}::uuid[])` : db``}
     ON CONFLICT(school_id,event_key) DO NOTHING`;
 }
 

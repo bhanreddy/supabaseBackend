@@ -58,7 +58,6 @@ function sql(strings, ...values) {
   }
   throw new Error(`Unexpected query: ${query}`);
 }
-sql.array = (values) => values;
 sql.begin = async (fn) => {
   const result = await fn(sql);
   if (state.failCommit) throw new Error('Commit failed');
@@ -124,12 +123,12 @@ function resetNotifications() {
   state.committed = false;
 }
 
-async function mark(statuses = ['present', 'absent', 'present'], session = 'morning', date = today) {
+async function mark(statuses = ['present', 'absent', 'present'], session = 'morning', date = today, rowsField = 'records') {
   const response = await fetch(`${baseUrl}/attendance`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      class_section_id: 'class-1', date, session,
-      records: statuses.map((status, index) => ({ student_id: students[index], status })),
+      class_section_id: 'class-1', date, session: session ?? undefined,
+      [rowsField]: statuses.map((status, index) => ({ student_id: students[index], status })),
     }),
   });
   const body = await response.json();
@@ -148,6 +147,17 @@ test('first marking notifies all submitted students and parents with the session
     { ids: ['user-student-2', 'parent-student-2'], type: 'ATTENDANCE_ABSENT', params: { date: today } },
     { ids: ['user-student-1', 'parent-student-1', 'user-student-3', 'parent-student-3'], type: 'ATTENDANCE_PRESENT', params: { message: `Attendance marked for ${today}.` } },
   ]);
+});
+
+test('an older attendance payload can use the server default session and retry unchanged rows', async () => {
+  const response = await mark(undefined, null, today, 'attendance');
+  assert.equal(response.data.count, 3);
+  const defaultColumn = `${response.data.session}_status`;
+  assert.deepEqual(response.data.records.map(row => row[defaultColumn]), ['present', 'absent', 'present']);
+  resetNotifications();
+  const retry = await mark(undefined, null, today, 'attendance');
+  assert.equal(retry.data.count, 3);
+  assert.deepEqual(state.sends, []);
 });
 
 for (const [beforeStatuses, afterStatuses, type] of [

@@ -86,14 +86,14 @@ export async function configure(schoolId, payload, db = sql) {
     if (ids.length) {
       const [{
         n
-      }] = await db`SELECT count(*)::int AS n FROM subjects WHERE school_id=${schoolId} AND deleted_at IS NULL AND id=ANY(${db.array(ids)}::uuid[])`;
+      }] = await db`SELECT count(*)::int AS n FROM subjects WHERE school_id=${schoolId} AND deleted_at IS NULL AND id=ANY(${ids}::uuid[])`;
       if (n !== ids.length) throw failure('Policy refers to a subject outside this school', 404);
     }
     const classes = Object.keys(validated.class_policies || {});
     if (classes.length) {
       const [{
         n
-      }] = await db`SELECT count(*)::int AS n FROM classes WHERE school_id=${schoolId} AND id=ANY(${db.array(classes)}::uuid[])`;
+      }] = await db`SELECT count(*)::int AS n FROM classes WHERE school_id=${schoolId} AND id=ANY(${classes}::uuid[])`;
       if (n !== classes.length) throw failure('Policy refers to a class outside this school', 404);
     }
     pairs.push(['exam_intelligence_policy', JSON.stringify(validated)]);
@@ -166,7 +166,7 @@ export async function snapshot(schoolId, input, db = sql, config, sectionIds) {
         AND (p.class_section_id = cs.id OR (p.class_section_id IS NULL AND NOT EXISTS (
           SELECT 1 FROM exam_subjects override WHERE override.school_id = ${schoolId} AND override.exam_id = p.exam_id AND override.subject_id = p.subject_id AND override.class_section_id = cs.id AND override.deleted_at IS NULL)))
         ${filters.class_section_id ? db`AND cs.id = ${filters.class_section_id}` : db``}
-        ${sectionIds?.length ? db`AND cs.id=ANY(${db.array(sectionIds)}::uuid[])` : db``}
+        ${sectionIds?.length ? db`AND cs.id=ANY(${sectionIds}::uuid[])` : db``}
     )
     SELECT p.id AS exam_subject_id,p.subject_id,sub.name AS subject_name,p.class_id,p.class_name,p.section_name,
       p.section_id_at_exam AS class_section_id,p.max_marks,p.passing_marks,p.assessment_schema,

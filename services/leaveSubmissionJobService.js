@@ -91,7 +91,7 @@ export async function sendQueuedLeaveSubmissions({ db = sql, send = sendNotifica
 
           const terminal = row.attempts >= MAX_ATTEMPTS;
           await db`UPDATE leave_submission_outbox
-            SET delivered_token_hashes = ${db.array([...tokenHashes])}::text[],
+            SET delivered_token_hashes = ${[...tokenHashes]}::text[],
                 failed_at = CASE WHEN ${terminal} THEN now() ELSE NULL END
             WHERE school_id = ${schoolId} AND leave_id = ${row.leave_id} AND last_attempt_slot = ${slot}`;
           if (terminal) logger.warn({ schoolId, leaveId: row.leave_id }, 'Leave submission notification retry limit reached');
