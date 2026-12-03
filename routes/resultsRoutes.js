@@ -1,6 +1,7 @@
 import express from 'express';
 import { CALCULATION_VERSION } from '../services/examIntelligenceModel.js';
 import examIntelligenceRouter from './examIntelligenceRoutes.js';
+import teacherMarksAnalysisRouter from './teacherMarksAnalysisRoutes.js';
 import { capabilities as examIntelligenceCapabilities, legacyAnalyticsReport, readSnapshot as readExamSnapshot } from '../services/examIntelligenceService.js';
 import sql from '../db.js';
 import { requirePermission, requireAnyPermission, requireAuth } from '../middleware/auth.js';
@@ -78,6 +79,7 @@ import { isSecondaryAssessmentClass, prepareSummativeMarksSection, summativeForm
 
 const router = express.Router();
 router.use('/exam-intelligence', examIntelligenceRouter);
+router.use('/teacher-marks-analysis', teacherMarksAnalysisRouter);
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const ABSENT_RESULT_MARKS = new Set(['A', 'AB']);
 
