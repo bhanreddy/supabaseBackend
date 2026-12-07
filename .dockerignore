@@ -21,3 +21,6 @@ dumps/
 *.sql
 !migrations/*.sql
 !schema.sql
+app-config.json
+public/storage/
+.catalyst/

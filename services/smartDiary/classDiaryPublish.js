@@ -4,6 +4,7 @@ import { isUuid, sanitizeDueDate, sanitizeSource } from './validation.js';
 import { upsertDiaryEntry, logDiaryAnalytics, notifyDiaryEntriesAfterCutoff } from './publishService.js';
 import { matchSubjectName } from './subjectMatch.js';
 import { loadClassSubjects } from './classTeacherService.js';
+import { privateDiaryAttachmentsEnabled } from '../../utils/diaryStoragePath.js';
 
 export function classDiaryNotificationCopy(className, sectionName) {
   const label = `${className || ''}${sectionName || ''}`.trim() || 'class';
@@ -36,6 +37,10 @@ export async function upsertClassDiaryUpload({
   extractedJson = null,
 }) {
   const existing = await findClassDiaryUpload(schoolId, submissionId);
+  if (privateDiaryAttachmentsEnabled() && existing
+      && (existing.created_by !== userInternalId || existing.class_section_id !== classSectionId)) {
+    throw Object.assign(new Error('Diary submission is already in use'), { status: 409 });
+  }
   if (existing) {
     const [row] = await sql`
       UPDATE class_diary_uploads SET

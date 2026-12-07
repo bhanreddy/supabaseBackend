@@ -28,7 +28,7 @@ import {
   isPartialFeeDirectCollectEnabled,
 } from '../services/feePaymentService.js';
 import { createApprovalRequest } from '../services/approvalService.js';
-import { listStudentFinesForLedger, allocateFinePaymentsToReceipt } from '../services/fineService.js';
+import { listStudentFinesForLedger } from '../services/fineService.js';
 import {
   requestFeePaymentDeletion,
   executeApprovedFeePaymentDeletion,
@@ -806,6 +806,18 @@ async function findApprovedPartialPaymentPermission({ schoolId, studentFeeId, am
   return row || null;
 }
 
+async function findPostedFeeReference(schoolId, reference, legacyReferences) {
+  const [row] = await sql`
+    SELECT transaction_ref FROM public.fee_collection_references
+    WHERE school_id = ${schoolId} AND transaction_ref = ${reference}
+    UNION ALL
+    SELECT transaction_ref FROM fee_transactions
+    WHERE school_id = ${schoolId} AND transaction_ref = ANY(${legacyReferences}::text[])
+    LIMIT 1
+  `;
+  return row?.transaction_ref || null;
+}
+
 async function handleFeeCollection(req, res, successMessage) {
   const { student_fee_id, amount, payment_method, transaction_ref, remarks, request_approval } = req.body;
 
@@ -828,6 +840,8 @@ async function handleFeeCollection(req, res, successMessage) {
   }
 
   try {
+    const duplicate = await findPostedFeeReference(req.schoolId, transaction_ref, [transaction_ref]);
+    if (duplicate) return res.status(409).json({ error: `Transaction reference '${duplicate}' already exists` });
     const feeBalance = await getStudentFeeBalance(student_fee_id, req.schoolId);
     if (!feeBalance) {
       return res.status(404).json({ error: 'Student fee not found' });
@@ -977,6 +991,8 @@ router.post('/collect-multi', requirePermission('fees.collect'), requireFeeColle
   }
 
   try {
+    const duplicate = await findPostedFeeReference(req.schoolId, transaction_ref, normalized.map((_, index) => `${transaction_ref}-${index + 1}`));
+    if (duplicate) return res.status(409).json({ error: `Transaction reference '${duplicate}' already exists` });
     const canBypassApproval = canBypassUnderpaymentApproval(req.user);
     const partialEnabled = await isPartialFeePaymentEnabled(req.schoolId);
     const balances = [];
@@ -1012,36 +1028,22 @@ router.post('/collect-multi', requirePermission('fees.collect'), requireFeeColle
       }
     }
 
-    const result = items.length > 0
-      ? await executeCombinedTermFeePayment({
-        items: normalized,
-        payment_method,
-        transaction_ref,
-        remarks,
-        user: req.user,
-        schoolId: req.schoolId,
-      })
-      : { receipt: null, transaction: null };
-
-    let finePayments = [];
-    if (Array.isArray(fine_items) && fine_items.length > 0) {
-      finePayments = await allocateFinePaymentsToReceipt({
-        schoolId: req.schoolId,
-        fineItems: fine_items,
-        payment_method,
-        transaction_ref,
-        remarks,
-        user: req.user,
-        req,
-        receipt: result.receipt || null,
-      });
-    }
+    const result = await executeCombinedTermFeePayment({
+      items: normalized,
+      fineItems: Array.isArray(fine_items) ? fine_items : [],
+      payment_method,
+      transaction_ref,
+      remarks,
+      user: req.user,
+      schoolId: req.schoolId,
+      req,
+    });
 
     return sendSuccess(res, req.schoolId, {
       message: 'Combined payment collected successfully',
-      receipt: result.receipt || finePayments[0]?.receipt,
+      receipt: result.receipt,
       transaction: result.transaction,
-      fine_payments: finePayments,
+      fine_payments: result.finePayments,
     }, 201);
   } catch (error) {
     if (error.status) {

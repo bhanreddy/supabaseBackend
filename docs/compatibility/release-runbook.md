@@ -39,3 +39,24 @@ gcloud run revisions describe "$PREVIOUS_REVISION" --region=asia-south1 \
 - Enable subsequent workflows individually after the 24-hour observation window. Apply and verify their stage-tested schemas before adding the matching environment module and school grant. Keep the experimental learning demo disabled outside disposable local fixture environments.
 
 [Cloud Run rollout and rollback reference](https://docs.cloud.google.com/run/docs/rollouts-rollbacks-traffic-migration)
+
+## Audit remediation releases
+
+Apply and qualify each release independently. Keep the current Android API origin and keep v1 aliases and payloads available for the six-day Play update window and afterward for supported installed builds.
+
+1. **Audit redaction.** The audit-only candidate changes generic event metadata capture. Check Cashfree administrator credential setup and status with synthetic values. Have the authorized incident owner assess historical audit records using counts and metadata, then record any credential rotation and retention decisions. The rollback image must also retain audit redaction.
+2. **Diary privacy.** Apply the additive ownership migration with `--diary-private-attachments`. Verify the provider and exact object coverage before enabling `DIARY_PRIVATE_ATTACHMENTS=true`. For an isolated Supabase-only bucket, keep logical paths and set the bucket private while testing the signed-URL bridge. For production, qualify the bridge and fallback first. Inventory R2 objects, copy any still-served historical objects to their identical logical paths in the private Supabase bucket, and verify bytes before retiring the old R2 URLs. Purge stale public cache entries for migrated objects. The backend will reject the flag against an existing public Supabase bucket. Preserve older queued upload/publish, photo history after reconnect, and app behavior after an issued URL expires. Private uploads are tied to their uploader. Existing references can be reused by their recorded diary author. An older orphaned upload without ownership evidence requires a re-upload or an approved data-reconciliation step. Hold the cutover if a supported Play build cannot complete this workflow. Validate signed responses and legacy URL withdrawal against synthetic media before changing live access.
+3. **Receipts and records.** Apply `--receipt-number-width` and `--fee-collection-references` ahead of the candidate. Confirm the runtime database role can execute the allocator and insert/read scoped fee references. The current image must still post payments on the expanded schema. During the traffic split, direct any scheduled academic-year transition through the verified revision after the rollback rehearsal. Validate legacy fee conflicts, combined tuition and fines, receipt printing past the four-digit boundary, and partial marks results during publish/write overlap.
+4. **Runtime and worker reliability.** Use the supported runtime image with the updated production lockfile. For a tagged smoke revision, set `SCHOOLIMS_BACKGROUND_WORKERS_ENABLED=false` while the current worker owner continues running. Rehearse normal requests and worker handoff on isolated staging. Apply `--support-notification-leases`, drain older workers, and then enable `SUPPORT_OUTBOX_LEASES_ENABLED=true` on the designated worker revision. An expired lease can cause a retry after an ambiguous provider acknowledgement. Check for repeat delivery and confirm the worker does not abandon a claimed job.
+
+### Android promotion evidence
+
+Run the gate with the Node 24 build runtime before changing any traffic percentage.
+
+```sh
+node scripts/verify_android_release_evidence.js play-inventory.json device-evidence.json "$CANDIDATE_DIGEST"
+```
+
+The inventory has source `play-console` and a nonempty builds list with packageId and numeric versionCode. Record every installed production or otherwise supported track version. For every package and version, record two runs with identical unchanged Play builds, one against the current digest and one against the candidate digest. Capture channel, runtimeVersion, the observed imageDigest, an evidenceReference from the unchanged device run, unchangedPlayBinary set to true, and each check as pass. The nine keys are login-refresh, portal-switch, attendance-offline-replay, fees-receipts, results-pdfs, diary-media-offline, leave, transport, and push-deep-links. Where a build lacks a role or module, record and verify its expected authorization or disabled behavior. The evidence file defines baselineDigest, candidateDigest, runs, rollback set to pass, and schemas with current-on-current, current-on-expanded and candidate-on-expanded marked pass.
+
+Keep production traffic at zero when Play Console inventory, installed binary tests, migration evidence, or a safe rollback is missing. An independently prepared current-build artifact can be used for source-level testing. Promotion requires the installed Play binary evidence.

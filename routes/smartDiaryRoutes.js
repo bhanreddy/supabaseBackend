@@ -10,8 +10,10 @@ import {
   handleDiaryUploadError,
 } from '../middleware/diaryUpload.js';
 import { preprocessForOcr, optimizeForParentView } from '../utils/diaryImagePreprocess.js';
-import { uploadDiaryAttachment } from '../utils/diaryAttachmentStorage.js';
-import { isSchoolDiaryImageUrl } from '../utils/diaryStoragePath.js';
+import {
+  ownedDiaryAttachments, readDiaryAttachment, sendDiarySuccess, uploadDiaryAttachment,
+} from '../utils/diaryAttachmentStorage.js';
+import { isSchoolDiaryImageUrl, privateDiaryAttachmentsEnabled } from '../utils/diaryStoragePath.js';
 import config from '../config/env.js';
 import { extractTextFromImage } from '../services/ai/ocrService.js';
 import { transcribeAudio } from '../services/ai/speechToTextService.js';
@@ -101,7 +103,7 @@ router.get('/context', requirePermission('diary.view'), asyncHandler(async (req,
     displayName: req.user.displayName || req.user.display_name || req.user.name,
     roles: req.user.roles || [],
   });
-  return sendSuccess(res, req.schoolId, data);
+  return sendDiarySuccess(req, res, data);
 }));
 
 router.get('/templates', requirePermission('diary.view'), asyncHandler(async (req, res) => {
@@ -181,13 +183,14 @@ router.post(
       const parentBuffer = await optimizeForParentView(file.buffer);
       const uploaded = await uploadDiaryAttachment({
         schoolId: req.schoolId,
+        uploadedBy: req.user.internal_id,
         buffer: parentBuffer,
         mimeType: 'image/jpeg',
         kind: 'photos',
       });
       attachments.push(uploaded.url);
     }
-    return sendSuccess(res, req.schoolId, { attachments, can_send: true });
+    return sendDiarySuccess(req, res, { attachments, can_send: true });
   }),
 );
 
@@ -219,13 +222,14 @@ router.post(
         const parentBuffer = await optimizeForParentView(file.buffer);
         const uploaded = await uploadDiaryAttachment({
           schoolId: req.schoolId,
+          uploadedBy: req.user.internal_id,
           buffer: parentBuffer,
           mimeType: 'image/jpeg',
           kind: 'photos',
         });
         attachments.push(uploaded.url);
       }
-      return sendSuccess(res, req.schoolId, {
+      return sendDiarySuccess(req, res, {
         extraction: { originalText: '', homework: '', reminders: [] },
         preview: previewFromExtraction({}, context, attachments),
         ocr_status: 'unavailable',
@@ -241,6 +245,7 @@ router.post(
       const parentBuffer = await optimizeForParentView(file.buffer);
       const uploaded = await uploadDiaryAttachment({
         schoolId: req.schoolId,
+        uploadedBy: req.user.internal_id,
         buffer: parentBuffer,
         mimeType: 'image/jpeg',
         kind: 'photos',
@@ -278,7 +283,7 @@ router.post(
       ? friendlyAiError('ocr_failed')
       : null;
 
-    return sendSuccess(res, req.schoolId, {
+    return sendDiarySuccess(req, res, {
       extraction,
       preview: previewFromExtraction(extraction, context, attachments),
       ocr_status: ocrStatus,
@@ -303,7 +308,7 @@ router.post(
     try {
       await assertWithinDailyLimit(req.schoolId, AI_FEATURES.DIARY_VOICE);
     } catch {
-      return sendSuccess(res, req.schoolId, {
+      return sendDiarySuccess(req, res, {
         transcription: '',
         extraction: {},
         preview: previewFromExtraction({}, context),
@@ -331,7 +336,7 @@ router.post(
     });
 
     if (!stt.text) {
-      return sendSuccess(res, req.schoolId, {
+      return sendDiarySuccess(req, res, {
         transcription: '',
         extraction: {},
         preview: previewFromExtraction({}, context),
@@ -354,7 +359,7 @@ router.post(
       errorCode: extraction.error || null,
     });
 
-    return sendSuccess(res, req.schoolId, {
+    return sendDiarySuccess(req, res, {
       transcription: stt.text,
       extraction,
       preview: previewFromExtraction(extraction, context),
@@ -376,11 +381,13 @@ router.post('/publish', requirePermission('diary.create'), asyncHandler(async (r
   if (body.attachments != null && !Array.isArray(body.attachments)) {
     return sendError(res, 400, 'Invalid diary attachments');
   }
-  const attachments = body.attachments || [];
-  if (!attachments.every((url) => isSchoolDiaryImageUrl(url, req.schoolId, config.supabase.url))) {
+  const suppliedAttachments = body.attachments || [];
+  if (!suppliedAttachments.every(url => isSchoolDiaryImageUrl(url, req.schoolId, config.supabase.url))) {
     return sendError(res, 400, 'Invalid diary attachments');
   }
   const extraction = body.extraction && typeof body.extraction === 'object' ? body.extraction : {};
+  const attachments = await ownedDiaryAttachments(req, suppliedAttachments);
+  if (!attachments) return sendError(res, 400, 'Invalid diary attachments');
   const content = String(body.content || composeDiaryContent(extraction, { hasPhoto: attachments.length > 0 })).trim();
   if (!content) {
     return sendError(res, 400, 'Please add homework details or a photo.');
@@ -477,7 +484,7 @@ router.post('/publish', requirePermission('diary.create'), asyncHandler(async (r
     });
   }
 
-  return sendSuccess(res, req.schoolId, {
+  return sendDiarySuccess(req, res, {
     message: created.length > 1 ? 'Diary sent to selected classes.' : 'Diary posted successfully.',
     entries: created,
     results,
@@ -494,6 +501,12 @@ router.post('/copy', requirePermission('diary.create'), asyncHandler(async (req,
     WHERE id = ${source_id} AND school_id = ${req.schoolId}
   `;
   if (!source) return sendError(res, 404, 'Diary entry not found');
+  if (privateDiaryAttachmentsEnabled() && (source.deleted_at || (
+    source.created_by !== req.user.internal_id
+    && !req.user.roles?.includes('admin') && !req.user.permissions?.includes('diary.manage')
+  ))) {
+    return sendError(res, 404, 'Diary entry not found');
+  }
 
   const today = new Date().toISOString().slice(0, 10);
   const results = await publishDiaryTargets({
@@ -519,7 +532,7 @@ router.post('/copy', requirePermission('diary.create'), asyncHandler(async (req,
       processing_metadata: source.processing_metadata,
     },
   });
-  return sendSuccess(res, req.schoolId, { message: 'Diary copied.', results });
+  return sendDiarySuccess(req, res, { message: 'Diary copied.', results });
 }));
 
 router.post(
@@ -547,6 +560,7 @@ router.post(
     const parentBuffer = await optimizeForParentView(file.buffer);
     const uploaded = await uploadDiaryAttachment({
       schoolId: req.schoolId,
+      uploadedBy: req.user.internal_id,
       buffer: parentBuffer,
       mimeType: 'image/jpeg',
       kind: 'class-diary',
@@ -620,7 +634,7 @@ router.post(
       confidence_label: confidenceLabel(entry.confidence),
     }));
 
-    return sendSuccess(res, req.schoolId, {
+    return sendDiarySuccess(req, res, {
       class_section_id: classSectionId,
       class_name: gate.section.class_name,
       section_name: gate.section.section_name,
@@ -659,14 +673,17 @@ router.post('/class-diary/publish', requirePermission('diary.create'), asyncHand
     return sendError(res, 400, 'Invalid diary photo');
   }
 
+  const media = await ownedDiaryAttachments(req, [imageUrl, body.source_image_url || imageUrl]);
+  if (!media) return sendError(res, 400, 'Invalid diary photo');
+
   const entryDate = String(body.entry_date || new Date().toISOString().slice(0, 10)).slice(0, 10);
   const result = await publishClassDiary({
     schoolId: req.schoolId,
     userInternalId: req.user.internal_id,
     classSectionId,
     entryDate,
-    imageUrl,
-    sourceImageUrl: body.source_image_url || imageUrl,
+    imageUrl: media[0],
+    sourceImageUrl: media[1],
     submissionId: body.submission_id,
     entries: Array.isArray(body.entries) ? body.entries : [],
     sendOriginal: Boolean(body.send_original),
@@ -678,7 +695,7 @@ router.post('/class-diary/publish', requirePermission('diary.create'), asyncHand
     return sendError(res, 400, 'Select at least one subject, or send the original photo.');
   }
 
-  return sendSuccess(res, req.schoolId, {
+  return sendDiarySuccess(req, res, {
     message: body.send_original
       ? 'Original class diary photo sent.'
       : `Published ${published} subject ${published === 1 ? 'entry' : 'entries'}.`,
@@ -699,9 +716,7 @@ async function runBackgroundExtraction({ schoolId, teacherId, diaryId, attachmen
   let ocrStatus = 'failed';
   let rawText = '';
   try {
-    const response = await fetch(url);
-    if (!response.ok) throw new Error('fetch_failed');
-    const buffer = Buffer.from(await response.arrayBuffer());
+    const buffer = await readDiaryAttachment(schoolId, url);
     const ocrBuffer = await preprocessForOcr(buffer);
     const started = Date.now();
     const ocr = await extractTextFromImage({

@@ -101,12 +101,16 @@ app.get('/api/v1/ping', (req, res) => res.json({ ok: true }));
 app.get('/api/v1/healthz', (_req, res) => res.json({ ok: true, uptime: process.uptime(), avatar_storage: avatarProvider(), image_storage: imageProvider(),
     ...(imageProvider() === 'r2' ? { image_delivery: imageConfiguration().publicBase } : {}),
     ...(avatarProvider() === 'r2' ? { avatar_delivery: avatarConfiguration().publicBase } : {}) }));
+const backgroundWorkersEnabled = process.env.SCHOOLIMS_BACKGROUND_WORKERS_ENABLED !== 'false';
+let draining = false;
+
 app.get('/api/v1/readyz', async (_req, res) => {
+    if (draining) return res.status(503).json({ ok: false });
     try {
         await sql`SELECT 1`;
         if (imageProvider() === 'r2' || process.env.IMAGE_STORAGE_REGISTRY_ENABLED === 'true') await checkImageSchema(sql);
-        const transport = isTransportJobsReady() ? 'ready' : 'starting';
-        const diary = isDiaryDigestJobsReady() ? 'ready' : 'starting';
+        const transport = !backgroundWorkersEnabled || isTransportJobsReady() ? 'ready' : 'starting';
+        const diary = !backgroundWorkersEnabled || isDiaryDigestJobsReady() ? 'ready' : 'starting';
         const ok = transport === 'ready' && diary === 'ready';
         return res.status(ok ? 200 : 503).json({
             ok, database: 'connected', transport_jobs: transport, diary_digest_jobs: diary,
@@ -607,13 +611,17 @@ const c = {
 };
 
 const server = app.listen(port);
-startSupportNotificationOutboxWorker();
-startVisitorOverstayWorker();
-startCalendarReminderWorker();
-startContentPublishWorker();
-setImmediate(() => startTransportJobs().catch((error) => {
-    logger.error({ error }, 'Failed to start scheduled job workers');
-}));
+if (backgroundWorkersEnabled) {
+    startSupportNotificationOutboxWorker();
+    startVisitorOverstayWorker();
+    startCalendarReminderWorker();
+    startContentPublishWorker();
+    setImmediate(() => {
+        if (!draining) void startTransportJobs().catch((error) => {
+            logger.error({ error }, 'Failed to start scheduled job workers');
+        });
+    });
+}
 
 server.on('error', (err) => {
     if (err.code === 'EADDRINUSE') {
@@ -719,15 +727,27 @@ server.on('close', () => {
 });
 
 async function shutdown(signal) {
+    if (draining) return;
+    draining = true;
+    logger.info({ signal }, 'Shutdown initiated');
+    const deadline = setTimeout(() => {
+        logger.warn({ signal }, 'Shutdown deadline elapsed');
+        server.closeAllConnections();
+        process.exit(1);
+    }, 9000);
+    deadline.unref();
+
     try {
-        logger.info({ signal }, 'Shutdown initiated');
+        const httpClosed = new Promise((resolve, reject) => {
+            server.close(error => error ? reject(error) : resolve());
+        });
         stopSupportNotificationOutboxWorker();
         stopVisitorOverstayWorker();
         stopCalendarReminderWorker();
         stopContentPublishWorker();
-        await stopTransportJobs();
-        server.close(() => logger.info('HTTP server closed'));
-        await sql.end({ timeout: 5 });
+        await Promise.all([httpClosed, stopTransportJobs()]);
+        await sql.end({ timeout: 2 });
+        clearTimeout(deadline);
         process.exit(0);
     } catch (err) {
         logger.error({ err }, 'Shutdown error');

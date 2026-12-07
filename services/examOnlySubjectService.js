@@ -401,13 +401,21 @@ export async function listClassTeacherSpecialAssignments(db, { schoolId, staffId
   `;
 }
 
-async function recordMarkRevision(db, { schoolId, userId, markId, examSubjectId, enrollmentId, previous, next }) {
+export async function lockMarksExam(tx, schoolId, examId) {
+  const [exam] = await tx`
+    SELECT results_published FROM exams
+    WHERE id = ${examId} AND school_id = ${schoolId} AND deleted_at IS NULL
+    FOR NO KEY UPDATE
+  `;
+  return exam;
+}
+
+export async function recordMarkRevision(db, { schoolId, userId, markId, examSubjectId, enrollmentId, previous, next, reason = 'Class teacher special-subject update' }) {
   if (!previous) return;
   const oldMark = previous.marks_obtained == null ? null : Number(previous.marks_obtained);
   const newMark = next.is_absent ? null : Number(next.marks);
   if (oldMark === newMark && Boolean(previous.is_absent) === Boolean(next.is_absent)) return;
-  try {
-    await db`
+  await db`
       INSERT INTO audit_logs (school_id, user_id, action, entity, entity_id, details)
       VALUES (
         ${schoolId},
@@ -422,13 +430,10 @@ async function recordMarkRevision(db, { schoolId, userId, markId, examSubjectId,
           new_mark: next.is_absent ? null : next.marks,
           old_is_absent: previous.is_absent,
           new_is_absent: next.is_absent,
-          reason: 'Class teacher special-subject update',
+          reason,
         })}
       )
-    `;
-  } catch {
-    // Revision history is best-effort; the mark write itself already records entered_by.
-  }
+  `;
 }
 
 export async function saveLegacyExamOnlyUpload(db, {
@@ -465,7 +470,9 @@ export async function saveLegacyExamOnlyUpload(db, {
   if (context.kind !== 'paper') return null;
 
   const paper = context.paper;
-  if (paper.results_published) {
+  const lockedExam = await lockMarksExam(db, schoolId, paper.exam_id);
+  if (!lockedExam) return { status: 404, body: { error: 'No special exam paper is configured for this class and subject' } };
+  if (lockedExam.results_published) {
     return {
       status: 409,
       body: { error: 'Results are published. Ask an admin to unpublish them before changing marks.' },
@@ -518,42 +525,45 @@ export async function saveLegacyExamOnlyUpload(db, {
     }
 
     try {
-      const [existingMark] = await db`
-        SELECT id, marks_obtained, is_absent
-        FROM marks
-        WHERE exam_subject_id = ${paper.id}
-          AND student_enrollment_id = ${enrollment.id}
-          AND school_id = ${schoolId}
-        LIMIT 1
-      `;
-      const [markEntry] = await db`
-        INSERT INTO marks (
-          school_id, exam_subject_id, student_enrollment_id, marks_obtained,
-          consolidated_marks_obtained, is_absent, entered_by
-        )
-        VALUES (
-          ${schoolId}, ${paper.id}, ${enrollment.id}, ${row.marks},
-          ${row.is_absent ? null : row.marks}, ${row.is_absent}, ${enteredBy}
-        )
-        ON CONFLICT (school_id, exam_subject_id, student_enrollment_id)
-        DO UPDATE SET
-          marks_obtained = EXCLUDED.marks_obtained,
-          consolidated_marks_obtained = EXCLUDED.consolidated_marks_obtained,
-          is_absent = EXCLUDED.is_absent,
-          entered_by = EXCLUDED.entered_by,
-          updated_at = NOW()
-        RETURNING id
-      `;
-      await recordMarkRevision(db, {
-        schoolId,
-        userId: enteredBy,
-        markId: markEntry.id,
-        examSubjectId: paper.id,
-        enrollmentId: enrollment.id,
-        previous: existingMark,
-        next: row,
+      const result = await db.savepoint(async tx => {
+        const [existingMark] = await tx`
+          SELECT id, marks_obtained, is_absent
+          FROM marks
+          WHERE exam_subject_id = ${paper.id}
+            AND student_enrollment_id = ${enrollment.id}
+            AND school_id = ${schoolId}
+          LIMIT 1
+        `;
+        const [markEntry] = await tx`
+          INSERT INTO marks (
+            school_id, exam_subject_id, student_enrollment_id, marks_obtained,
+            consolidated_marks_obtained, is_absent, entered_by
+          )
+          VALUES (
+            ${schoolId}, ${paper.id}, ${enrollment.id}, ${row.marks},
+            ${row.is_absent ? null : row.marks}, ${row.is_absent}, ${enteredBy}
+          )
+          ON CONFLICT (school_id, exam_subject_id, student_enrollment_id)
+          DO UPDATE SET
+            marks_obtained = EXCLUDED.marks_obtained,
+            consolidated_marks_obtained = EXCLUDED.consolidated_marks_obtained,
+            is_absent = EXCLUDED.is_absent,
+            entered_by = EXCLUDED.entered_by,
+            updated_at = NOW()
+          RETURNING id
+        `;
+        await recordMarkRevision(tx, {
+          schoolId,
+          userId: enteredBy,
+          markId: markEntry.id,
+          examSubjectId: paper.id,
+          enrollmentId: enrollment.id,
+          previous: existingMark,
+          next: row,
+        });
+        return { student_id: row.student_id, mark_id: markEntry.id, success: true };
       });
-      processed.push({ student_id: row.student_id, mark_id: markEntry.id, success: true });
+      processed.push(result);
     } catch (error) {
       processed.push({ student_id: row.student_id, error: error.message });
     }

@@ -5,6 +5,7 @@ import { sendNotificationToUsers } from './notificationService.js';
 import { getStudentTransportDue, resolveAcademicYearCode } from './transportFeeService.js';
 import { emitSchoolEvent, AUTOMATION_EVENTS } from './automationEventService.js';
 import { assertTenantScope } from '../utils/tenantQuery.js';
+import { allocateFinePaymentsToReceipt, notifyFinePayment } from './fineService.js';
 
 const VALID_METHODS = ['cash', 'card', 'upi', 'bank_transfer', 'cheque', 'online'];
 
@@ -271,6 +272,7 @@ export async function enrichFeeTransaction(transaction, schoolId) {
  */
 export async function executeTermFeePayment(params) {
   const { transaction, fee } = await sql.begin(async (tx) => {
+    await claimFeeCollectionReference(tx, params.schoolId, params.transaction_ref);
     const result = await postTermFeePayment(tx, params);
 
     if (params.partialApprovalRequestId) {
@@ -320,15 +322,32 @@ export async function executeTermFeePayment(params) {
  * Returns a single receipt-shaped object plus the per-fee line items, suitable
  * for printing one combined receipt.
  */
+async function claimFeeCollectionReference(tx, schoolId, reference) {
+  if (!reference) {
+    throw Object.assign(new Error('transaction_ref is required. Generate a UUID for cash payments.'), { status: 400 });
+  }
+  const [claim] = await tx`
+    INSERT INTO public.fee_collection_references (school_id, transaction_ref)
+    VALUES (${assertTenantScope(schoolId)}, ${reference})
+    ON CONFLICT (school_id, transaction_ref) DO NOTHING
+    RETURNING transaction_ref
+  `;
+  if (!claim) {
+    throw Object.assign(new Error(`Transaction reference '${reference}' already exists`), { status: 409 });
+  }
+}
+
 export async function executeCombinedTermFeePayment({
   items,
+  fineItems = [],
+  req = null,
   payment_method,
   transaction_ref,
   remarks,
   user,
   schoolId,
 }) {
-  if (!Array.isArray(items) || items.length === 0) {
+  if (!Array.isArray(items) || items.length + fineItems.length === 0) {
     const err = new Error('At least one fee item is required');
     err.status = 400;
     throw err;
@@ -346,7 +365,23 @@ export async function executeCombinedTermFeePayment({
 
   const receiptGroup = randomUUID();
 
-  const postedTransactions = await sql.begin(async (tx) => {
+  const { postedTransactions, receipt, finePayments } = await sql.begin(async (tx) => {
+    await claimFeeCollectionReference(tx, schoolId, transaction_ref);
+    if (items.length > 0) {
+      await tx`
+        SELECT id FROM student_fees
+        WHERE school_id = ${schoolId} AND id = ANY(${items.map(item => item.student_fee_id)}::uuid[])
+        ORDER BY id FOR UPDATE
+      `;
+    }
+    if (fineItems.length > 0) {
+      // Lock all fine rows before a tuition insert can acquire the receipt counter.
+      await tx`
+        SELECT id FROM public.fines
+        WHERE school_id = ${schoolId} AND id = ANY(${fineItems.map(item => item.fine_id)}::uuid[])
+        ORDER BY id FOR UPDATE
+      `;
+    }
     const results = [];
     for (let i = 0; i < items.length; i += 1) {
       const item = items[i];
@@ -364,16 +399,22 @@ export async function executeCombinedTermFeePayment({
       });
       results.push(transaction);
     }
-    return results;
+    const [tuitionReceipt] = results.length ? await tx`
+      SELECT id, receipt_no, student_id, total_amount, issued_at FROM receipts
+      WHERE school_id = ${schoolId} AND receipt_group = ${receiptGroup}
+    ` : [];
+    if (results.length && !tuitionReceipt) throw new Error('Combined fee receipt was not created');
+    const finePayments = await allocateFinePaymentsToReceipt({
+      schoolId, fineItems, payment_method, transaction_ref, remarks, user, req, receipt: tuitionReceipt, tx,
+    });
+    return {
+      postedTransactions: results,
+      receipt: finePayments.at(-1)?.receipt || tuitionReceipt,
+      finePayments,
+    };
   });
-
-  // The trigger created one receipt for the whole group. Read it back.
-  const [receipt] = await sql`
-    SELECT id, receipt_no, student_id, total_amount, issued_at
-    FROM receipts
-    WHERE school_id = ${schoolId}
-      AND receipt_group = ${receiptGroup}
-  `;
+  for (const payment of finePayments) notifyFinePayment(schoolId, payment);
+  if (postedTransactions.length === 0) return { receipt, transaction: null, transactions: [], finePayments };
 
   // Per-fee line items for the combined receipt (fee type + amount paid).
   const txnIds = postedTransactions.map((t) => t.id);
@@ -399,21 +440,25 @@ export async function executeCombinedTermFeePayment({
     payment_method,
     remarks: remarks || null,
     receipt_group: receiptGroup,
-    line_items: lineItems.map((l) => ({
-      fee_type: l.fee_type,
-      fee_type_te: l.fee_type_te,
-      academic_year: l.academic_year,
-      amount: Number(l.amount),
-    })),
+    line_items: [
+      ...lineItems.map(line => ({
+        fee_type: line.fee_type, fee_type_te: line.fee_type_te,
+        academic_year: line.academic_year, amount: Number(line.amount),
+      })),
+      ...finePayments.map(({ fine, payment }) => ({
+        fee_type: 'Fine ' + fine.fine_no, fee_type_te: null,
+        academic_year: null, amount: Number(payment.amount),
+      })),
+    ],
     paid_fee_ids: postedTransactions.map((t) => t.student_fee_id),
   };
 
   emitSchoolEvent(AUTOMATION_EVENTS.FEE_PAYMENT_COMPLETED, {
     schoolId,
-    studentId: postedTransactions[0]?.fee?.student_id,
+    studentId: receipt.student_id,
   });
 
-  return { receipt, transaction: combined, transactions: postedTransactions };
+  return { receipt, transaction: combined, transactions: postedTransactions, finePayments };
 }
 
 export function canBypassUnderpaymentApproval(user) {

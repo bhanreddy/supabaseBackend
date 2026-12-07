@@ -175,6 +175,11 @@ function markResult(row) {
   };
 }
 
+function compareWithPrevious(percentage, previous) {
+  if (percentage == null || !previous) return { previous: null, change: null };
+  return { previous, change: round(percentage - previous.percentage) };
+}
+
 export async function getTeacherExamMarks(db, scope, examId) {
   const { schoolId } = scope;
   const rows = await db`
@@ -207,11 +212,9 @@ export async function getTeacherExamMarks(db, scope, examId) {
       if (result.percentage != null) previousByStudent.set(row.student_id, { exam_name: row.exam_name, percentage: result.percentage });
       continue;
     }
-    const previous = previousByStudent.get(row.student_id) ?? null;
     students.push({
       student_id: row.student_id, student_name: row.student_name, roll_number: row.roll_number, ...result,
-      previous: result.percentage == null ? null : previous,
-      change: !previous || result.percentage == null ? null : round(result.percentage - previous.percentage),
+      ...compareWithPrevious(result.percentage, previousByStudent.get(row.student_id)),
     });
   }
   const assessed = students.filter((student) => student.percentage != null);
@@ -231,15 +234,16 @@ export async function getTeacherExamMarks(db, scope, examId) {
 
 const componentFields = ['participation', 'written_work', 'project_work', 'slip_test'];
 
-export async function getTeacherStudentMarks(db, scope, studentId) {
+export async function getTeacherStudentMarks(db, scope, studentId, examType) {
   const rows = await db`
     WITH ${scopedPapers(db, scope)},
+    history_papers AS (SELECT * FROM papers ${examType ? db`WHERE exam_type = ${examType}` : db``}),
     student_enrollments_in_scope AS (SELECT * FROM enrolled WHERE student_id = ${studentId}),
     student AS (
       SELECT student_id, student_name, roll_number FROM student_enrollments_in_scope
       ORDER BY (status = 'active') DESC, start_date DESC, enrollment_id LIMIT 1
     ),
-    scores AS (${resultsFor(db, scope.schoolId, db`papers`, db`student_enrollments_in_scope`)})
+    scores AS (${resultsFor(db, scope.schoolId, db`history_papers`, db`student_enrollments_in_scope`)})
     SELECT student.student_id, student.student_name, student.roll_number,
       s.exam_id, s.exam_name, s.exam_type, s.assessment_date, s.max_marks, s.passing_marks, s.assessment_schema,
       s.mark_id, s.marks_obtained, s.is_absent, s.analytics_result_state,
@@ -250,11 +254,24 @@ export async function getTeacherStudentMarks(db, scope, studentId) {
   `;
   const student = rows[0];
   if (!student) throw scopeUnavailable('Student is unavailable for this class and subject.');
+  const priorByTypeAndFormat = new Map();
   const assessments = rows.filter((row) => row.exam_id).map((row) => {
     const result = markResult(row);
+    let previous;
+    if (row.assessment_date && result.percentage != null) {
+      const group = JSON.stringify([row.exam_type, row.assessment_schema]);
+      const prior = priorByTypeAndFormat.get(group);
+      previous = prior?.date === row.assessment_date ? prior.previous : prior?.latest;
+      priorByTypeAndFormat.set(group, {
+        date: row.assessment_date,
+        previous,
+        latest: { exam_name: row.exam_name, percentage: result.percentage },
+      });
+    }
     const maximums = componentMaximumsFromRow(row);
     return {
       exam: examInfo(row), ...result, max_marks: finite(row.max_marks), passing_marks: finite(row.passing_marks),
+      ...compareWithPrevious(result.percentage, previous),
       components: row.assessment_schema === 'component' && result.state === 'assessed'
         ? componentFields.map((key) => ({ key, score: finite(row[`${key}_marks`]), max_marks: maximums[key] }))
         : [],

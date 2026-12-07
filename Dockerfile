@@ -11,7 +11,7 @@
 # WHY slim instead of alpine: The project depends on bcrypt, which often requires
 # python and build-essential to compile from source on Alpine's musl libc. 
 # Debian-slim provides glibc, allowing it to use pre-built binaries instantly.
-FROM node:20.18.0-slim AS builder
+FROM node:24.18.0-bookworm-slim AS builder
 WORKDIR /app
 
 # Layer Caching 1: Copy manifest files FIRST
@@ -25,7 +25,7 @@ COPY services/feeLedgerRules.* services/approvalAccess.* services/workingDayReso
 RUN npm run build:sic && npm prune --omit=dev --ignore-scripts --no-package-lock
 
 # Stage 2: runner
-FROM node:20.18.0-slim AS runner
+FROM node:24.18.0-bookworm-slim AS runner
 WORKDIR /app
 
 # Non-root user: Create dedicated appuser and group

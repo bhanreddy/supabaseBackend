@@ -43,6 +43,7 @@ export async function logFineEvent({
       )
     `;
   } catch (error) {
+    if (trx) throw error;
     logger.error({ error: error.message, action, entityId, schoolId }, 'Failed to insert fine audit log');
   }
 }

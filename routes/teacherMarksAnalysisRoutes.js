@@ -34,6 +34,9 @@ function read(path, schema, load) {
 read('/context', z.object({}), listTeacherMarksAssignments);
 read('/scope', scope, getTeacherMarksScope);
 read('/exam', scope.extend({ exam_id: z.string().uuid() }), (db, actor, filters) => getTeacherExamMarks(db, actor, filters.exam_id.toLowerCase()));
-read('/student', scope.extend({ student_id: z.string().uuid() }), (db, actor, filters) => getTeacherStudentMarks(db, actor, filters.student_id));
+read('/student', scope.extend({
+  student_id: z.string().uuid(),
+  exam_type: z.string().min(1).max(50).optional(),
+}), (db, actor, filters) => getTeacherStudentMarks(db, actor, filters.student_id, filters.exam_type));
 
 export default router;

@@ -794,7 +794,7 @@ export async function cancelFine(schoolId, fineId, options, user, req = null) {
 /**
  * Records a payment against a fine, generating a unified receipt.
  */
-export async function recordFinePayment(schoolId, fineId, options, user, req = null) {
+export async function recordFinePayment(schoolId, fineId, options, user, req = null, tx = null) {
   const {
     amount,
     payment_method,
@@ -816,7 +816,7 @@ export async function recordFinePayment(schoolId, fineId, options, user, req = n
     throw error;
   }
 
-  const result = await sql.begin(async (tx) => {
+  const writePayment = async (tx) => {
     const [fine] = await tx`
       SELECT f.*, fc.name as category_name
       FROM public.fines f
@@ -829,6 +829,12 @@ export async function recordFinePayment(schoolId, fineId, options, user, req = n
       error.status = 404;
       throw error;
     }
+
+    await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`fine-payment:${schoolId}:${transaction_ref}`}, 0))`;
+    const [duplicate] = await tx`
+      SELECT id FROM public.fine_payments WHERE school_id = ${schoolId} AND transaction_ref = ${transaction_ref}
+    `;
+    if (duplicate) throw httpError(`Transaction reference '${transaction_ref}' already exists`, 409);
 
     if (!['POSTED', 'PARTIALLY_PAID', 'PARTIALLY_WAIVED', 'DISPUTED'].includes(fine.status)) {
       const error = new Error(`Cannot pay fine in '${fine.status}' status`);
@@ -846,6 +852,9 @@ export async function recordFinePayment(schoolId, fineId, options, user, req = n
     // 1. Use existing combined receipt or generate a standalone one
     let receipt = existing_receipt;
     let receiptNo = existing_receipt?.receipt_no;
+    if (receipt && fine.student_id !== receipt.student_id) {
+      throw httpError('All fees and fines on a receipt must belong to the same student');
+    }
     if (!receipt) {
       const [receiptRow] = await tx`
         SELECT public.get_next_receipt_no(${Number(schoolId)}) as receipt_no
@@ -862,11 +871,12 @@ export async function recordFinePayment(schoolId, fineId, options, user, req = n
         RETURNING *
       `;
     } else {
-      await tx`
+      [receipt] = await tx`
         UPDATE public.receipts
         SET total_amount = total_amount + ${payAmount},
             remarks = COALESCE(remarks, '') || ${` | Fine ${fine.fine_no}`}
         WHERE id = ${receipt.id} AND school_id = ${Number(schoolId)}
+        RETURNING *
       `;
     }
 
@@ -917,9 +927,16 @@ export async function recordFinePayment(schoolId, fineId, options, user, req = n
     });
 
     return { fine: updatedFine, receipt, payment, receipt_no: receiptNo };
-  });
+  };
 
-  // Notify student/parent of payment
+  if (tx) return writePayment(tx);
+  const result = await sql.begin(writePayment);
+  notifyFinePayment(schoolId, result);
+  return result;
+}
+
+export function notifyFinePayment(schoolId, result) {
+  const payAmount = Number(result.payment.amount);
   dispatchFineNotification({
     schoolId,
     studentId: result.fine.student_id,
@@ -929,8 +946,6 @@ export async function recordFinePayment(schoolId, fineId, options, user, req = n
       message_te: `జరిమానా ${result.fine.fine_no} కోసం ₹${payAmount.toLocaleString('en-IN')} చెల్లింపు అందింది. రసీదు: ${result.receipt.receipt_no}`,
     },
   }).catch(() => {});
-
-  return result;
 }
 
 // ============== 4. PARENT FINE DISPUTES / REVIEWS ==============
@@ -1646,9 +1661,11 @@ export async function allocateFinePaymentsToReceipt({
   user,
   req,
   receipt,
+  tx = null,
 }) {
   if (!Array.isArray(fineItems) || fineItems.length === 0) return [];
   const posted = [];
+  let combinedReceipt = receipt;
   for (const item of fineItems) {
     const result = await recordFinePayment(
       schoolId,
@@ -1658,12 +1675,14 @@ export async function allocateFinePaymentsToReceipt({
         payment_method,
         transaction_ref: `${transaction_ref}-fine-${item.fine_id}`,
         remarks,
-        existing_receipt: receipt,
+        existing_receipt: combinedReceipt,
       },
       user,
-      req
+      req,
+      tx,
     );
     posted.push(result);
+    combinedReceipt = result.receipt;
   }
   return posted;
 }

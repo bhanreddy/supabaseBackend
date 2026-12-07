@@ -18,6 +18,7 @@ import { purgeTextDiaryOlderThanRetention } from '../services/smartDiary/photoHi
 import { DIARY_RETENTION_DAYS } from '../utils/diaryRetention.js';
 import { canReadDiaryClass } from '../services/smartDiary/readerAccess.js';
 import { isSchoolDiaryImageUrl } from '../utils/diaryStoragePath.js';
+import { ownedDiaryAttachments, sendDiarySuccess } from '../utils/diaryAttachmentStorage.js';
 import config from '../config/env.js';
 
 const router = express.Router();
@@ -144,7 +145,7 @@ router.get('/', requirePermission('diary.view'), asyncHandler(async (req, res) =
     `;
     logDebug(`[Diary] Sync snapshot found ${entries.length} entries`);
     res.set('Cache-Control', 'no-store');
-    return sendSuccess(res, req.schoolId, filterFamilyDiaryAttachments(entries, req.user?.roles, req.schoolId));
+    return sendDiarySuccess(req, res, filterFamilyDiaryAttachments(entries, req.user?.roles, req.schoolId));
   }
 
   if (class_section_id && entry_date) {
@@ -305,7 +306,7 @@ router.get('/', requirePermission('diary.view'), asyncHandler(async (req, res) =
   // present. Return the canonical English authoring fields to staff readers;
   // parent/student reads still receive both languages (including sync above).
   const presentedEntries = presentDiaryEntriesForReader(entries, req.user?.roles, req.schoolId);
-  return sendSuccess(res, req.schoolId, presentedEntries);
+  return sendDiarySuccess(req, res, presentedEntries);
 }));
 
 /**
@@ -392,11 +393,7 @@ router.get('/:id', requirePermission('diary.view'), asyncHandler(async (req, res
     return res.status(404).json({ error: 'Diary entry not found' });
   }
 
-  return sendSuccess(
-    res,
-    req.schoolId,
-    presentDiaryEntryForReader(entry, req.user?.roles, req.schoolId),
-  );
+  return sendDiarySuccess(req, res, presentDiaryEntryForReader(entry, req.user?.roles, req.schoolId));
 }));
 
 /**
@@ -410,7 +407,7 @@ router.post('/', requirePermission('diary.create'), asyncHandler(async (req, res
     title,
     content,
     homework_due_date,
-    attachments,
+    attachments: submittedAttachments,
     input_language,
     syllabus_chapter_id,
     syllabus_topic_id,
@@ -421,7 +418,12 @@ router.post('/', requirePermission('diary.create'), asyncHandler(async (req, res
   } = req.body;
   const schoolId = req.schoolId;
 
-  if (attachments != null && (!Array.isArray(attachments) || !attachments.every((url) => isSchoolDiaryImageUrl(url, schoolId, config.supabase.url)))) {
+  if (submittedAttachments != null && (!Array.isArray(submittedAttachments)
+      || !submittedAttachments.every(url => isSchoolDiaryImageUrl(url, schoolId, config.supabase.url)))) {
+    return res.status(400).json({ error: 'Invalid diary attachment' });
+  }
+  const attachments = await ownedDiaryAttachments(req, submittedAttachments);
+  if (submittedAttachments != null && !attachments) {
     return res.status(400).json({ error: 'Invalid diary attachment' });
   }
 
@@ -489,7 +491,7 @@ router.post('/', requirePermission('diary.create'), asyncHandler(async (req, res
   );
 
   const message = createdNew ? 'Diary entry created' : 'Diary entry updated';
-  return sendSuccess(res, req.schoolId, { message, entry }, createdNew ? 201 : 200);
+  return sendDiarySuccess(req, res, { message, entry }, createdNew ? 201 : 200);
 }));
 
 /**
@@ -540,7 +542,7 @@ router.put('/:id', requirePermission('diary.create'), asyncHandler(async (req, r
     title,
     content,
     homework_due_date,
-    attachments,
+    attachments: submittedAttachments,
     input_language,
     syllabus_chapter_id,
     syllabus_topic_id,
@@ -548,13 +550,13 @@ router.put('/:id', requirePermission('diary.create'), asyncHandler(async (req, r
   } = req.body;
   const schoolId = req.schoolId;
 
-  if (attachments != null && (!Array.isArray(attachments) || !attachments.every((url) => isSchoolDiaryImageUrl(url, schoolId, config.supabase.url)))) {
+  if (submittedAttachments != null && (!Array.isArray(submittedAttachments)
+      || !submittedAttachments.every(url => isSchoolDiaryImageUrl(url, schoolId, config.supabase.url)))) {
     return res.status(400).json({ error: 'Invalid diary attachment' });
   }
-
   // DR3: Scoped ownership check
   const [existing] = await sql`
-    SELECT created_by, class_section_id
+    SELECT created_by, class_section_id, attachments
     FROM diary_entries
     WHERE id = ${id} AND school_id = ${schoolId} AND deleted_at IS NULL
   `;
@@ -565,6 +567,11 @@ router.put('/:id', requirePermission('diary.create'), asyncHandler(async (req, r
   const canManageDiary = roles.includes('admin') || permissions.includes('diary.manage');
   if (!canManageDiary && existing.created_by !== req.user.internal_id) {
     return res.status(403).json({ error: 'Can only update your own entries' });
+  }
+
+  const attachments = await ownedDiaryAttachments(req, submittedAttachments, existing.attachments);
+  if (submittedAttachments != null && !attachments) {
+    return res.status(400).json({ error: 'Invalid diary attachment' });
   }
 
   const hasSubjectId = Object.prototype.hasOwnProperty.call(req.body, 'subject_id');
@@ -655,7 +662,7 @@ router.put('/:id', requirePermission('diary.create'), asyncHandler(async (req, r
     throw dbErr;
   }
 
-  return sendSuccess(res, req.schoolId, { message: 'Diary entry updated', entry: updated });
+  return sendDiarySuccess(req, res, { message: 'Diary entry updated', entry: updated });
 }));
 
 /**

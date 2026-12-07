@@ -3,6 +3,8 @@ import { sendNotificationToUsers } from './notificationService.js';
 
 let timer = null;
 let running = false;
+let stopping = false;
+const leasesEnabled = () => process.env.SUPPORT_OUTBOX_LEASES_ENABLED === 'true';
 
 async function resolveDeepLink(userId, schoolId) {
   const rows = await sql`
@@ -18,9 +20,13 @@ async function resolveDeepLink(userId, schoolId) {
 
 async function claimNext() {
   return sql.begin(async (tx) => {
+    const leases = leasesEnabled();
     const [row] = await tx`
-      SELECT * FROM support_message_notification_outbox
-      WHERE status IN ('PENDING','FAILED') AND available_at <= now() AND attempts < 5
+      SELECT id FROM support_message_notification_outbox
+      WHERE attempts < 5 AND (
+        (status IN ('PENDING','FAILED') AND available_at <= now())
+        ${leases ? tx`OR (status = 'PROCESSING' AND COALESCE(leased_until, available_at + interval '30 minutes') <= now())` : tx``}
+      )
       ORDER BY available_at, created_at
       FOR UPDATE SKIP LOCKED
       LIMIT 1
@@ -29,6 +35,7 @@ async function claimNext() {
     const [claimed] = await tx`
       UPDATE support_message_notification_outbox
       SET status='PROCESSING', attempts=attempts+1, error=NULL
+      ${leases ? tx`, leased_until=now() + interval '5 minutes'` : tx``}
       WHERE id=${row.id}
       RETURNING *
     `;
@@ -53,14 +60,18 @@ export async function processSupportNotificationOutboxOnce() {
     await sql`
       UPDATE support_message_notification_outbox
       SET status='SENT', processed_at=now(), error=NULL
-      WHERE id=${job.id}
+        ${leasesEnabled() ? sql`, leased_until=NULL` : sql``}
+      WHERE id=${job.id} AND school_id=${job.school_id}
+        AND status='PROCESSING' AND attempts=${job.attempts}
     `;
   } catch (error) {
     await sql`
       UPDATE support_message_notification_outbox
       SET status='FAILED', error=${String(error?.message || error).slice(0, 500)},
           available_at=now() + (attempts * interval '30 seconds')
-      WHERE id=${job.id}
+          ${leasesEnabled() ? sql`, leased_until=NULL` : sql``}
+      WHERE id=${job.id} AND school_id=${job.school_id}
+        AND status='PROCESSING' AND attempts=${job.attempts}
     `;
   }
   return true;
@@ -70,7 +81,15 @@ async function drain() {
   if (running) return;
   running = true;
   try {
-    for (let i = 0; i < 20; i += 1) {
+    if (leasesEnabled()) {
+      await sql`
+        UPDATE support_message_notification_outbox
+        SET status='FAILED', leased_until=NULL, error='Processing lease expired after final attempt'
+        WHERE status='PROCESSING' AND attempts >= 5
+          AND COALESCE(leased_until, available_at + interval '30 minutes') <= now()
+      `;
+    }
+    for (let i = 0; i < 20 && !stopping; i += 1) {
       if (!(await processSupportNotificationOutboxOnce())) break;
     }
   } catch (error) {
@@ -82,12 +101,14 @@ async function drain() {
 
 export function startSupportNotificationOutboxWorker() {
   if (timer) return;
+  stopping = false;
   drain();
   timer = setInterval(drain, 3000);
   timer.unref?.();
 }
 
 export function stopSupportNotificationOutboxWorker() {
+  stopping = true;
   if (timer) clearInterval(timer);
   timer = null;
 }

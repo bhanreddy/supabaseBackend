@@ -18,6 +18,10 @@ import { applyRegisteredMigrations, verifyAuthoringCatalog } from './nexmaxx/mig
 import { enabledReleaseModules, scheduledLeaveNotificationsEnabled } from '../config/compatibilityRelease.js';
 import { applyImageSchema, checkImageSchema } from '../services/images/imageSchema.js';
 
+const feeCollectionReferencesMigration = '20261206_fee_collection_references.sql';
+const supportNotificationLeaseMigration = '20261206_support_notification_leases.sql';
+const diaryPrivateAttachmentsMigration = '20261206_diary_private_attachments.sql';
+const receiptNumberWidthMigration = '20261206_receipt_number_width.sql';
 const staffAttendanceV2MigrationName = '20260908_v418_staff_attendance_v2.sql';
 const studentLoginQrMigrationName = '20260910_v419_student_login_qr.sql';
 const smartPopupManagerMigrationName = '20260911_v421_smart_popup_manager.sql';
@@ -584,6 +588,15 @@ export async function verifyReleaseDatabase(db) {
       AND column_name IN ('half_day_date', 'half_day_period')
   `;
   if (leavePartialCheck?.columns !== 2) throw new Error('Partial-day leave migration is missing');
+  if (process.env.SCHOOLIMS_REQUIRE_FINANCE_MIGRATIONS === 'true') {
+    const [finance] = await db`
+      SELECT to_regclass('public.fee_collection_references') AS fee_references,
+        EXISTS (SELECT 1 FROM schema_migrations WHERE filename = ${receiptNumberWidthMigration}) AS receipt_width
+    `;
+    if (!finance?.fee_references || !finance.receipt_width) {
+      throw new Error('Apply the fee collection references and receipt number width migrations before deploying');
+    }
+  }
   return { ready: true, migrationScope: 'Batches 1-3 + Staff Attendance V2 + Smart Popup Manager + Academic Calendar + Academic Planner + Content Engine + Database Backups + Library', freshBaseline: readReleaseBaseline().manifest.id };
 }
 
@@ -595,8 +608,8 @@ function sessionConnectionUrl(source) {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const mode = process.argv[2];
-  if (!['--init','--upgrade','--check','--compatibility-release','--student-login-qr','--library','--attendance-calendar','--exam-intelligence','--leave-partial-days','--leave-submission-outbox','--dcgd-program-content','--paperforge-templates'].includes(mode)) {
-    throw new Error('Usage: node scripts/migrate_release.js --init | --upgrade | --check | --compatibility-release | --student-login-qr | --library | --attendance-calendar | --exam-intelligence | --leave-partial-days | --leave-submission-outbox | --dcgd-program-content | --paperforge-templates');
+  if (!['--init','--upgrade','--check','--compatibility-release','--student-login-qr','--library','--attendance-calendar','--exam-intelligence','--leave-partial-days','--leave-submission-outbox','--dcgd-program-content','--paperforge-templates','--receipt-number-width','--diary-private-attachments','--support-notification-leases','--fee-collection-references'].includes(mode)) {
+    throw new Error('Usage: node scripts/migrate_release.js --init | --upgrade | --check | --compatibility-release | --student-login-qr | --library | --attendance-calendar | --exam-intelligence | --leave-partial-days | --leave-submission-outbox | --dcgd-program-content | --paperforge-templates | --receipt-number-width | --diary-private-attachments | --support-notification-leases | --fee-collection-references');
   }
   const source = process.env.DATABASE_URL_DIRECT || process.env.DATABASE_URL;
   if (!source) throw new Error('Set DATABASE_URL_DIRECT to a direct/session connection');
@@ -660,7 +673,19 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       await applyNamedSqlMigration(db, examIntelligenceMigrationName, 4641115);
       await applyCompatibilityRelease(db);
     }
-    if (mode==='--paperforge-templates') {
+    if (mode==='--fee-collection-references') {
+      await applyNamedSqlMigration(db, feeCollectionReferencesMigration, 2026120604, { once: true });
+      console.log('Fee collection references are installed');
+    } else if (mode==='--support-notification-leases') {
+      await applyNamedSqlMigration(db, supportNotificationLeaseMigration, 2026120603, { once: true });
+      console.log('Support notification leases are installed');
+    } else if (mode==='--diary-private-attachments') {
+      await applyNamedSqlMigration(db, diaryPrivateAttachmentsMigration, 2026120602, { once: true });
+      console.log('Diary attachment ownership is installed');
+    } else if (mode==='--receipt-number-width') {
+      await applyNamedSqlMigration(db, receiptNumberWidthMigration, 2026120601, { once: true });
+      console.log('Receipt number width and allocator grants are installed');
+    } else if (mode==='--paperforge-templates') {
       await applyPaperForgeMigrations(db);
       console.log('PaperForge templates and topic index are installed');
     } else if (mode==='--dcgd-program-content') {

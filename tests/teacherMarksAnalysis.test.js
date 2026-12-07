@@ -134,6 +134,16 @@ test('subject history reuses component totals and respects assigned section, sub
   assert.deepEqual(history.assessments.map((row) => row.percentage).sort((a, b) => a - b), [2, 40, 70, 80]);
   assert.deepEqual(history.assessments.at(-1).components.at(-1), { key: 'slip_test', score: 16, max_marks: 20 });
 
+  const formative = await getTeacherStudentMarks(sql, scope, id(81), 'fa_results');
+  assert.deepEqual(formative.assessments.map((row) => row.exam.name), ['FA-1', 'FA-2', 'Same-day FA']);
+  assert.deepEqual(formative.assessments.map((row) => row.change), [null, 30, -38]);
+  assert.equal(formative.assessments[2].previous.exam_name, 'FA-1');
+  const summative = await getTeacherStudentMarks(sql, scope, id(81), 'sa_results');
+  assert.deepEqual(summative.assessments.map((row) => row.exam.name), ['SA-1']);
+  assert.equal(summative.assessments[0].change, null);
+  const noMatches = await getTeacherStudentMarks(sql, scope, id(81), 'special');
+  assert.deepEqual(noMatches.assessments, []);
+
   const special = await getTeacherExamMarks(sql, { ...scope, subjectId: id(32) }, id(43));
   assert.equal(special.students[0].score, 23);
   await assert.rejects(getTeacherMarksScope(sql, { ...scope, personId: id(2), subjectId: id(32) }), { status: 404 });
@@ -141,6 +151,6 @@ test('subject history reuses component totals and respects assigned section, sub
   await assert.rejects(getTeacherExamMarks(sql, { ...scope, sectionId: id(21) }, id(41)), { status: 404 });
   await assert.rejects(getTeacherExamMarks(sql, { ...scope, schoolId: 2 }, id(41)), { status: 404 });
   await assert.rejects(getTeacherExamMarks(sql, scope, id(45)), { status: 404 });
-  await assert.rejects(getTeacherStudentMarks(sql, scope, id(85)), { status: 404 });
+  await assert.rejects(getTeacherStudentMarks(sql, scope, id(85), 'fa_results'), { status: 404 });
   assert.equal(redactAnalyticsUrl('/api/v1/results/teacher-marks-analysis/student?student_id=private'), '/api/v1/results/teacher-marks-analysis/student');
 });

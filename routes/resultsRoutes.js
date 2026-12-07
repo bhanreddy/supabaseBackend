@@ -62,6 +62,8 @@ import {
   ExamOnlySubjectError,
   authorizeExamOnlyMarkRow,
   loadLegacyExamOnlyMarks,
+  lockMarksExam,
+  recordMarkRevision,
   replaceExamOnlySubjects,
   saveLegacyExamOnlyUpload,
 } from '../services/examOnlySubjectService.js';
@@ -941,6 +943,7 @@ router.post('/marks/upload', requirePermission('marks.enter'), asyncHandler(asyn
 
   const enteredBy = req.user?.internal_id;
   const results = [];
+  const accepted = [];
 
   for (const m of marks) {
     const { student_enrollment_id, marks_obtained, is_absent, remarks } = m;
@@ -981,76 +984,62 @@ router.post('/marks/upload', requirePermission('marks.enter'), asyncHandler(asyn
       continue;
     }
 
-    // Check if mark already exists to prevent duplicate notifications
-    const [existingMark] = await sql`
-        SELECT id, marks_obtained, is_absent FROM marks 
-        WHERE exam_subject_id = ${exam_subject_id} 
-          AND student_enrollment_id = ${student_enrollment_id}
-          AND school_id = ${req.schoolId}
-        LIMIT 1
-    `;
-
-    try {
-      // Auto-translate remarks
-      let remarks_te = null;
-      if (remarks) {
-        try { const te = await translateFields({ remarks }); remarks_te = te.remarks || null; } catch (e) {}
-      }
-
-      // Upsert marks (B2: school_id required)
-      const [result] = await sql`
-        INSERT INTO marks (school_id, exam_subject_id, student_enrollment_id, marks_obtained, is_absent, remarks, remarks_te, entered_by)
-        VALUES (${req.schoolId}, ${exam_subject_id}, ${student_enrollment_id}, ${is_absent ? null : marks_obtained}, ${is_absent || false}, ${remarks}, ${remarks_te}, ${enteredBy})
-        ON CONFLICT (school_id, exam_subject_id, student_enrollment_id) 
-        DO UPDATE SET 
-          marks_obtained = EXCLUDED.marks_obtained,
-          is_absent = EXCLUDED.is_absent,
-          remarks = EXCLUDED.remarks,
-          remarks_te = EXCLUDED.remarks_te,
-          entered_by = EXCLUDED.entered_by
-        RETURNING id
-      `;
-
-      // Log mark revision diff if mark changed
-      const normalizedNewMark = is_absent ? null : Number(marks_obtained);
-      const normalizedOldMark = existingMark?.marks_obtained == null ? null : Number(existingMark.marks_obtained);
-      if (existingMark && (normalizedOldMark !== normalizedNewMark || Boolean(existingMark.is_absent) !== Boolean(is_absent))) {
-        try {
-          await sql`
-            INSERT INTO audit_logs (school_id, user_id, action, entity, entity_id, details)
-            VALUES (
-              ${req.schoolId},
-              ${req.user.internal_id},
-              'marks.revision',
-              'marks',
-              ${result.id}::text,
-              ${sql.json({
-                exam_subject_id,
-                student_enrollment_id,
-                old_mark: existingMark.marks_obtained,
-                new_mark: marks_obtained,
-                old_is_absent: existingMark.is_absent,
-                new_is_absent: is_absent || false,
-                reason: remarks || 'Teacher grade update',
-              })}
-            )
-          `;
-        } catch (revErr) {}
-      }
-
-      // ONLY notify if this was a new insert (not an update)
-      const isNewInsert = !existingMark;
-
-      results.push({
-        student_enrollment_id,
-        id: result.id,
-        success: true,
-        isNew: isNewInsert
-      });
-
-    } catch (err) {
-      results.push({ student_enrollment_id, error: err.message });
+    let remarks_te = null;
+    if (remarks) {
+      try {
+        const translated = await translateFields({ remarks });
+        remarks_te = translated.remarks || null;
+      } catch {}
     }
+    accepted.push({ index: results.length, student_enrollment_id, marks_obtained, is_absent, remarks, remarks_te });
+    results.push(null);
+  }
+
+  const lockedExam = await sql.begin(async tx => {
+    const exam = await lockMarksExam(tx, req.schoolId, examSubject.exam_id);
+    if (!exam || exam.results_published) return exam;
+
+    for (const { index, student_enrollment_id, marks_obtained, is_absent, remarks, remarks_te } of accepted) {
+      try {
+        results[index] = await tx.savepoint(async rowTx => {
+          const [existingMark] = await rowTx`
+            SELECT marks_obtained, is_absent FROM marks
+            WHERE school_id = ${req.schoolId} AND exam_subject_id = ${exam_subject_id}
+              AND student_enrollment_id = ${student_enrollment_id}
+            FOR UPDATE
+          `;
+
+          // Upsert marks (B2: school_id required)
+          const [result] = await rowTx`
+            INSERT INTO marks (school_id, exam_subject_id, student_enrollment_id, marks_obtained, is_absent, remarks, remarks_te, entered_by)
+            VALUES (${req.schoolId}, ${exam_subject_id}, ${student_enrollment_id}, ${is_absent ? null : marks_obtained}, ${is_absent || false}, ${remarks ?? null}, ${remarks_te}, ${enteredBy ?? null})
+            ON CONFLICT (school_id, exam_subject_id, student_enrollment_id)
+            DO UPDATE SET
+              marks_obtained = EXCLUDED.marks_obtained,
+              is_absent = EXCLUDED.is_absent,
+              remarks = EXCLUDED.remarks,
+              remarks_te = EXCLUDED.remarks_te,
+              entered_by = EXCLUDED.entered_by
+            RETURNING id
+          `;
+
+          await recordMarkRevision(rowTx, {
+            schoolId: req.schoolId, userId: enteredBy, markId: result.id, examSubjectId: exam_subject_id,
+            enrollmentId: student_enrollment_id, previous: existingMark,
+            next: { marks: marks_obtained, is_absent: Boolean(is_absent) },
+            reason: remarks || 'Teacher grade update',
+          });
+          return { student_enrollment_id, id: result.id, success: true, isNew: !existingMark };
+        });
+      } catch (error) {
+        results[index] = { student_enrollment_id, error: error.message };
+      }
+    }
+    return exam;
+  });
+  if (!lockedExam) return res.status(404).json({ error: 'Exam subject not found' });
+  if (lockedExam.results_published) {
+    return res.status(409).json({ error: 'Results are published. Ask an admin to unpublish them before changing marks.' });
   }
 
   return sendSuccess(res, req.schoolId, { message: 'Marks uploaded', results });
@@ -1221,13 +1210,13 @@ router.put('/marks/:id', requirePermission('marks.enter'), asyncHandler(async (r
 
   // RES5 FIX: Ownership check — verify mark belongs to this school via exam_subjects
   const [markCheck] = await sql`
-    SELECT m.id, m.student_enrollment_id, e.results_published,
+    SELECT m.id, m.student_enrollment_id, e.id AS exam_id, e.results_published,
       es.id AS exam_subject_id, es.max_marks, es.is_exam_only, es.marks_responsibility,
       es.class_id, es.class_section_id
     FROM marks m
     JOIN exam_subjects es ON m.exam_subject_id = es.id
     JOIN exams e ON e.id = es.exam_id AND e.school_id = ${req.schoolId}
-    WHERE m.id = ${id} AND es.school_id = ${req.schoolId}
+    WHERE m.id = ${id} AND m.school_id = ${req.schoolId} AND es.school_id = ${req.schoolId}
   `;
   if (!markCheck) {
     return res.status(404).json({ error: 'Mark entry not found' });
@@ -1255,18 +1244,37 @@ router.put('/marks/:id', requirePermission('marks.enter'), asyncHandler(async (r
     }
   }
 
-  const [updated] = await sql`
-    UPDATE marks
-    SET 
-      marks_obtained = ${is_absent ? null : marks_obtained},
-      is_absent = COALESCE(${is_absent ?? null}, is_absent),
-      remarks = COALESCE(${remarks ?? null}, remarks),
-      entered_by = ${req.user?.internal_id},
-      updated_at = NOW()
-    WHERE id = ${id}
-      AND school_id = ${req.schoolId}
-    RETURNING *
-  `;
+  const result = await sql.begin(async tx => {
+    const exam = await lockMarksExam(tx, req.schoolId, markCheck.exam_id);
+    if (!exam || exam.results_published) return { published: Boolean(exam?.results_published) };
+    const [previous] = await tx`
+      SELECT marks_obtained, is_absent FROM marks WHERE id = ${id} AND school_id = ${req.schoolId} FOR UPDATE
+    `;
+    if (!previous) return {};
+    const [updated] = await tx`
+      UPDATE marks
+      SET
+        marks_obtained = ${is_absent ? null : marks_obtained},
+        is_absent = COALESCE(${is_absent ?? null}, is_absent),
+        remarks = COALESCE(${remarks ?? null}, remarks),
+        entered_by = ${req.user?.internal_id},
+        updated_at = NOW()
+      WHERE id = ${id}
+        AND school_id = ${req.schoolId}
+      RETURNING *
+    `;
+    if (updated) await recordMarkRevision(tx, {
+      schoolId: req.schoolId, userId: req.user?.internal_id, markId: updated.id,
+      examSubjectId: markCheck.exam_subject_id, enrollmentId: markCheck.student_enrollment_id,
+      previous, next: { marks: updated.marks_obtained, is_absent: updated.is_absent },
+      reason: remarks || 'Teacher grade update',
+    });
+    return { updated };
+  });
+  if (result.published) {
+    return res.status(409).json({ error: 'Results are published. Ask an admin to unpublish them before changing marks.' });
+  }
+  const { updated } = result;
 
   if (!updated) {
     return res.status(404).json({ error: 'Mark entry not found' });
@@ -3420,7 +3428,7 @@ router.post('/upload', requirePermission('marks.enter'), asyncHandler(async (req
       WHERE cs.id = ${class_section_id} AND cs.school_id = ${req.schoolId}
     `;
     if (!classSection) return res.status(404).json({ error: 'Class section not found' });
-    const outcome = await saveLegacyExamOnlyUpload(sql, {
+    const outcome = await sql.begin(tx => saveLegacyExamOnlyUpload(tx, {
       schoolId: req.schoolId,
       classSection,
       examCategory: exam_category,
@@ -3429,7 +3437,7 @@ router.post('/upload', requirePermission('marks.enter'), asyncHandler(async (req
       results,
       assessmentSchema,
       user: req.user,
-    });
+    }));
     if (!outcome) {
       return res.status(404).json({ error: 'No special exam paper is configured for this class and subject' });
     }
@@ -3531,197 +3539,213 @@ router.post('/upload', requirePermission('marks.enter'), asyncHandler(async (req
 
   const { class_id, academic_year_id } = classSection;
 
-  // 2. Find or Create Exam (B2: school_id scoped)
-  let [exam] = await sql`
-    SELECT e.id, e.name, e.exam_type, e.results_published, e.timetable_params,
-      EXISTS (
-        SELECT 1 FROM exam_subjects configured_paper
-        WHERE configured_paper.exam_id = e.id
-          AND configured_paper.school_id = ${req.schoolId}
-          AND configured_paper.class_section_id IS NOT NULL
-          AND configured_paper.deleted_at IS NULL
-      ) AS has_section_papers
-    FROM exams e
-    WHERE e.academic_year_id = ${academic_year_id}
-      AND e.exam_type = ${exam_category}
-      AND e.name = ${sub_exam}
-      AND e.school_id = ${req.schoolId}
-      AND e.deleted_at IS NULL
-    LIMIT 1
-  `;
-
-  if (!exam) {
-    let autoNameTe = null;
-    try { const te = await translateFields({ name: sub_exam }); autoNameTe = te.name || null; } catch (e) {}
-    [exam] = await sql`
-      INSERT INTO exams (school_id, name, name_te, academic_year_id, exam_type, start_date, status)
-      VALUES (${req.schoolId}, ${sub_exam}, ${autoNameTe}, ${academic_year_id}, ${exam_category}, CURRENT_DATE, 'ongoing')
-      RETURNING id, name, exam_type, results_published, timetable_params
-    `;
-  }
-
-  if (exam.results_published) {
-    return res.status(409).json({ error: 'Results are published. Ask an admin to unpublish them before changing marks.' });
-  }
-
-  // 3. Find or Create Exam Subject (B2: school_id scoped)
-  let [examSubject] = await sql`
-    SELECT id, max_marks, assessment_schema, consolidated_max_marks,
-      participation_max_marks, written_work_max_marks,
-      project_work_max_marks, slip_test_max_marks, is_exam_only
-    FROM exam_subjects
-    WHERE exam_id = ${exam.id}
-      AND subject_id = ${subject_id}
-      AND class_id = ${class_id}
-      AND (class_section_id = ${class_section_id} OR class_section_id IS NULL)
-      AND school_id = ${req.schoolId}
-      AND deleted_at IS NULL
-    ORDER BY CASE WHEN class_section_id = ${class_section_id} THEN 0 ELSE 1 END
-    LIMIT 1
-  `;
-
-  const targetMaxMarks = requestedMaxMarks;
-  const targetPassingMarks = Math.ceil(targetMaxMarks * 0.35); // 35% passing
-  const usesPerSectionPapers =
-    exam.timetable_params?.mode === 'per_section' || exam.has_section_papers === true;
-  const targetClassSectionId = usesPerSectionPapers ? class_section_id : null;
-  const consolidatedMaxMarks = assessmentSchema === 'consolidated'
-    ? targetMaxMarks
-    : Number(examSubject?.consolidated_max_marks || 25);
-  const storedComponentMaximums = componentMaximumsFromRow(examSubject);
-  const componentMaximumsChanged =
-    storedComponentMaximums.participation !== componentMaximums.participation ||
-    storedComponentMaximums.written_work !== componentMaximums.written_work ||
-    storedComponentMaximums.project_work !== componentMaximums.project_work ||
-    storedComponentMaximums.slip_test !== componentMaximums.slip_test;
-
-  if (!examSubject) {
-    [examSubject] = await sql`
-      INSERT INTO exam_subjects (
-        school_id, exam_id, subject_id, class_id, class_section_id, max_marks, passing_marks,
-        assessment_schema, consolidated_max_marks,
-        participation_max_marks, written_work_max_marks,
-        project_work_max_marks, slip_test_max_marks
-      )
-      VALUES (
-        ${req.schoolId}, ${exam.id}, ${subject_id}, ${class_id}, ${targetClassSectionId}, ${targetMaxMarks},
-        ${targetPassingMarks}, ${assessmentSchema}, ${consolidatedMaxMarks},
-        ${componentMaximums.participation}, ${componentMaximums.written_work},
-        ${componentMaximums.project_work}, ${componentMaximums.slip_test}
-      )
-      RETURNING id, max_marks, assessment_schema, consolidated_max_marks,
-        participation_max_marks, written_work_max_marks,
-        project_work_max_marks, slip_test_max_marks
-    `;
-  } else if (
-    !examSubject.is_exam_only && (
-      Number(examSubject.max_marks) !== targetMaxMarks ||
-      examSubject.assessment_schema !== assessmentSchema ||
-      Number(examSubject.consolidated_max_marks) !== consolidatedMaxMarks ||
-      componentMaximumsChanged
-    )
-  ) {
-    [examSubject] = await sql`
-      UPDATE exam_subjects
-      SET max_marks = ${targetMaxMarks},
-          passing_marks = ${targetPassingMarks},
-          assessment_schema = ${assessmentSchema},
-          consolidated_max_marks = ${consolidatedMaxMarks},
-          participation_max_marks = ${componentMaximums.participation},
-          written_work_max_marks = ${componentMaximums.written_work},
-          project_work_max_marks = ${componentMaximums.project_work},
-          slip_test_max_marks = ${componentMaximums.slip_test}
-      WHERE id = ${examSubject.id}
-      AND school_id = ${req.schoolId}
-      RETURNING id, max_marks, assessment_schema, consolidated_max_marks,
-        participation_max_marks, written_work_max_marks,
-        project_work_max_marks, slip_test_max_marks
-    `;
-  }
-
-  // 4. Process Results (Bulk Upsert Marks)
-  const enteredBy = req.user?.internal_id;
-  const processedResults = [];
-
-  for (const r of normalizedResults) {
-    const { student_id, marks } = r;
-
-    // We need student_enrollment_id, not student_id directly for the marks table
-    // But we have student_id and class_section_id
-    const [enrollment] = await sql`
-      SELECT se.id
-      FROM student_enrollments se
-      JOIN students s ON s.id = se.student_id
-        AND s.school_id = ${req.schoolId}
-        AND s.deleted_at IS NULL
-        AND s.status_id = ${ACTIVE_STUDENT_STATUS_ID}
-      WHERE se.student_id = ${student_id}
-        AND se.class_section_id = ${class_section_id}
-        AND se.school_id = ${req.schoolId}
-        AND se.status = 'active'
+  const upload = await sql.begin(async tx => {
+    await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`exam-upload:${req.schoolId}:${academic_year_id}:${exam_category}:${sub_exam}`}, 0))`;
+    // 2. Find or Create Exam (B2: school_id scoped)
+    let [exam] = await tx`
+      SELECT e.id, e.name, e.exam_type, e.results_published, e.timetable_params,
+        EXISTS (
+          SELECT 1 FROM exam_subjects configured_paper
+          WHERE configured_paper.exam_id = e.id
+            AND configured_paper.school_id = ${req.schoolId}
+            AND configured_paper.class_section_id IS NOT NULL
+            AND configured_paper.deleted_at IS NULL
+        ) AS has_section_papers
+      FROM exams e
+      WHERE e.academic_year_id = ${academic_year_id}
+        AND e.exam_type = ${exam_category}
+        AND e.name = ${sub_exam}
+        AND e.school_id = ${req.schoolId}
+        AND e.deleted_at IS NULL
       LIMIT 1
     `;
 
-    if (!enrollment) {
-      processedResults.push({ student_id, error: 'Active enrollment not found' });
-      continue;
+    if (!exam) {
+      let autoNameTe = null;
+      try { const te = await translateFields({ name: sub_exam }); autoNameTe = te.name || null; } catch (e) {}
+      [exam] = await tx`
+        INSERT INTO exams (school_id, name, name_te, academic_year_id, exam_type, start_date, status)
+        VALUES (${req.schoolId}, ${sub_exam}, ${autoNameTe}, ${academic_year_id}, ${exam_category}, CURRENT_DATE, 'ongoing')
+        RETURNING id, name, exam_type, results_published, timetable_params
+      `;
     }
 
-    try {
-      const [existingMark] = await sql`
-        SELECT id FROM marks 
-        WHERE exam_subject_id = ${examSubject.id} 
-          AND student_enrollment_id = ${enrollment.id}
+    const lockedExam = await lockMarksExam(tx, req.schoolId, exam.id);
+    if (!lockedExam || lockedExam.results_published) return null;
+
+    // 3. Find or Create Exam Subject (B2: school_id scoped)
+    let [examSubject] = await tx`
+      SELECT id, max_marks, assessment_schema, consolidated_max_marks,
+        participation_max_marks, written_work_max_marks,
+        project_work_max_marks, slip_test_max_marks, is_exam_only
+      FROM exam_subjects
+      WHERE exam_id = ${exam.id}
+        AND subject_id = ${subject_id}
+        AND class_id = ${class_id}
+        AND (class_section_id = ${class_section_id} OR class_section_id IS NULL)
+        AND school_id = ${req.schoolId}
+        AND deleted_at IS NULL
+      ORDER BY CASE WHEN class_section_id = ${class_section_id} THEN 0 ELSE 1 END
+      LIMIT 1
+    `;
+
+    const targetMaxMarks = requestedMaxMarks;
+    const targetPassingMarks = Math.ceil(targetMaxMarks * 0.35); // 35% passing
+    const usesPerSectionPapers =
+      exam.timetable_params?.mode === 'per_section' || exam.has_section_papers === true;
+    const targetClassSectionId = usesPerSectionPapers ? class_section_id : null;
+    const consolidatedMaxMarks = assessmentSchema === 'consolidated'
+      ? targetMaxMarks
+      : Number(examSubject?.consolidated_max_marks || 25);
+    const storedComponentMaximums = componentMaximumsFromRow(examSubject);
+    const componentMaximumsChanged =
+      storedComponentMaximums.participation !== componentMaximums.participation ||
+      storedComponentMaximums.written_work !== componentMaximums.written_work ||
+      storedComponentMaximums.project_work !== componentMaximums.project_work ||
+      storedComponentMaximums.slip_test !== componentMaximums.slip_test;
+
+    if (!examSubject) {
+      [examSubject] = await tx`
+        INSERT INTO exam_subjects (
+          school_id, exam_id, subject_id, class_id, class_section_id, max_marks, passing_marks,
+          assessment_schema, consolidated_max_marks,
+          participation_max_marks, written_work_max_marks,
+          project_work_max_marks, slip_test_max_marks
+        )
+        VALUES (
+          ${req.schoolId}, ${exam.id}, ${subject_id}, ${class_id}, ${targetClassSectionId}, ${targetMaxMarks},
+          ${targetPassingMarks}, ${assessmentSchema}, ${consolidatedMaxMarks},
+          ${componentMaximums.participation}, ${componentMaximums.written_work},
+          ${componentMaximums.project_work}, ${componentMaximums.slip_test}
+        )
+        RETURNING id, max_marks, assessment_schema, consolidated_max_marks,
+          participation_max_marks, written_work_max_marks,
+          project_work_max_marks, slip_test_max_marks
+      `;
+    } else if (
+      !examSubject.is_exam_only && (
+        Number(examSubject.max_marks) !== targetMaxMarks ||
+        examSubject.assessment_schema !== assessmentSchema ||
+        Number(examSubject.consolidated_max_marks) !== consolidatedMaxMarks ||
+        componentMaximumsChanged
+      )
+    ) {
+      [examSubject] = await tx`
+        UPDATE exam_subjects
+        SET max_marks = ${targetMaxMarks},
+            passing_marks = ${targetPassingMarks},
+            assessment_schema = ${assessmentSchema},
+            consolidated_max_marks = ${consolidatedMaxMarks},
+            participation_max_marks = ${componentMaximums.participation},
+            written_work_max_marks = ${componentMaximums.written_work},
+            project_work_max_marks = ${componentMaximums.project_work},
+            slip_test_max_marks = ${componentMaximums.slip_test}
+        WHERE id = ${examSubject.id}
+        AND school_id = ${req.schoolId}
+        RETURNING id, max_marks, assessment_schema, consolidated_max_marks,
+          participation_max_marks, written_work_max_marks,
+          project_work_max_marks, slip_test_max_marks
+      `;
+    }
+
+    // 4. Process Results (Bulk Upsert Marks)
+    const enteredBy = req.user?.internal_id;
+    const processedResults = [];
+
+    for (const r of normalizedResults) {
+      const { student_id, marks } = r;
+
+      // We need student_enrollment_id, not student_id directly for the marks table
+      // But we have student_id and class_section_id
+      const [enrollment] = await tx`
+        SELECT se.id
+        FROM student_enrollments se
+        JOIN students s ON s.id = se.student_id
+          AND s.school_id = ${req.schoolId}
+          AND s.deleted_at IS NULL
+          AND s.status_id = ${ACTIVE_STUDENT_STATUS_ID}
+        WHERE se.student_id = ${student_id}
+          AND se.class_section_id = ${class_section_id}
+          AND se.school_id = ${req.schoolId}
+          AND se.status = 'active'
         LIMIT 1
       `;
 
-      // Upsert Mark (B2: school_id required)
-      const [markEntry] = await sql`
-        INSERT INTO marks (
-          school_id, exam_subject_id, student_enrollment_id, marks_obtained,
-          consolidated_marks_obtained, participation_marks, written_work_marks,
-          project_work_marks, slip_test_marks, is_absent, entered_by
-        )
-        VALUES (
-          ${req.schoolId},
-          ${examSubject.id}, 
-          ${enrollment.id}, 
-          ${marks}, 
-          ${assessmentSchema === 'consolidated' ? marks : null},
-          ${r.participation_marks ?? null},
-          ${r.written_work_marks ?? null},
-          ${r.project_work_marks ?? null},
-          ${r.slip_test_marks ?? null},
-          ${r.is_absent},
-          ${enteredBy}
-        )
-        ON CONFLICT (school_id, exam_subject_id, student_enrollment_id)
-        DO UPDATE SET
-          marks_obtained = EXCLUDED.marks_obtained,
-          consolidated_marks_obtained = CASE
-            WHEN EXCLUDED.is_absent THEN NULL
-            ELSE COALESCE(EXCLUDED.consolidated_marks_obtained, marks.consolidated_marks_obtained)
-          END,
-          participation_marks = CASE WHEN EXCLUDED.is_absent THEN NULL ELSE EXCLUDED.participation_marks END,
-          written_work_marks = CASE WHEN EXCLUDED.is_absent THEN NULL ELSE EXCLUDED.written_work_marks END,
-          project_work_marks = CASE WHEN EXCLUDED.is_absent THEN NULL ELSE EXCLUDED.project_work_marks END,
-          slip_test_marks = CASE WHEN EXCLUDED.is_absent THEN NULL ELSE EXCLUDED.slip_test_marks END,
-          is_absent = EXCLUDED.is_absent,
-          entered_by = EXCLUDED.entered_by,
-          updated_at = NOW()
-        RETURNING id
-      `;
-      processedResults.push({
-        student_id,
-        mark_id: markEntry.id,
-        success: true,
-        isNew: !existingMark,
-        enrollment_id: enrollment.id
-      });
-    } catch (err) {
-      processedResults.push({ student_id, error: err.message });
+      if (!enrollment) {
+        processedResults.push({ student_id, error: 'Active enrollment not found' });
+        continue;
+      }
+
+      try {
+        const result = await tx.savepoint(async rowTx => {
+          const [existingMark] = await rowTx`
+            SELECT id, marks_obtained, is_absent FROM marks
+            WHERE exam_subject_id = ${examSubject.id}
+              AND student_enrollment_id = ${enrollment.id}
+              AND school_id = ${req.schoolId}
+            FOR UPDATE
+          `;
+
+          // Upsert Mark (B2: school_id required)
+          const [markEntry] = await rowTx`
+            INSERT INTO marks (
+              school_id, exam_subject_id, student_enrollment_id, marks_obtained,
+              consolidated_marks_obtained, participation_marks, written_work_marks,
+              project_work_marks, slip_test_marks, is_absent, entered_by
+            )
+            VALUES (
+              ${req.schoolId},
+              ${examSubject.id},
+              ${enrollment.id},
+              ${marks},
+              ${assessmentSchema === 'consolidated' ? marks : null},
+              ${r.participation_marks ?? null},
+              ${r.written_work_marks ?? null},
+              ${r.project_work_marks ?? null},
+              ${r.slip_test_marks ?? null},
+              ${r.is_absent},
+              ${enteredBy}
+            )
+            ON CONFLICT (school_id, exam_subject_id, student_enrollment_id)
+            DO UPDATE SET
+              marks_obtained = EXCLUDED.marks_obtained,
+              consolidated_marks_obtained = CASE
+                WHEN EXCLUDED.is_absent THEN NULL
+                ELSE COALESCE(EXCLUDED.consolidated_marks_obtained, marks.consolidated_marks_obtained)
+              END,
+              participation_marks = CASE WHEN EXCLUDED.is_absent THEN NULL ELSE EXCLUDED.participation_marks END,
+              written_work_marks = CASE WHEN EXCLUDED.is_absent THEN NULL ELSE EXCLUDED.written_work_marks END,
+              project_work_marks = CASE WHEN EXCLUDED.is_absent THEN NULL ELSE EXCLUDED.project_work_marks END,
+              slip_test_marks = CASE WHEN EXCLUDED.is_absent THEN NULL ELSE EXCLUDED.slip_test_marks END,
+              is_absent = EXCLUDED.is_absent,
+              entered_by = EXCLUDED.entered_by,
+              updated_at = NOW()
+            RETURNING id
+          `;
+          await recordMarkRevision(rowTx, {
+            schoolId: req.schoolId, userId: enteredBy, markId: markEntry.id, examSubjectId: examSubject.id,
+            enrollmentId: enrollment.id, previous: existingMark, next: r, reason: 'Teacher grade update',
+          });
+          return {
+            student_id,
+            mark_id: markEntry.id,
+            success: true,
+            isNew: !existingMark,
+            enrollment_id: enrollment.id
+          };
+        });
+        processedResults.push(result);
+      } catch (err) {
+        processedResults.push({ student_id, error: err.message });
+      }
     }
+
+    return { exam, examSubject, processedResults };
+  });
+  if (!upload) {
+    return res.status(409).json({ error: 'Results are published. Ask an admin to unpublish them before changing marks.' });
   }
+  const { exam, examSubject, processedResults } = upload;
 
   const successfulResults = processedResults.filter((result) => result.success);
   if (successfulResults.length === 0) {

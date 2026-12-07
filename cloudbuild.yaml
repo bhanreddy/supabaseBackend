@@ -1,5 +1,5 @@
 steps:
-  - name: 'node:20'
+  - name: 'node:24.18.0-bookworm-slim'
     entrypoint: 'npm'
     args: ['run', 'audit:tenants']
 
@@ -20,6 +20,8 @@ steps:
       - '--rm'
       - '--env'
       - 'DATABASE_URL_DIRECT'
+      - '--env'
+      - 'SCHOOLIMS_REQUIRE_FINANCE_MIGRATIONS=true'
       - 'gcr.io/$PROJECT_ID/supabasebackend:$COMMIT_SHA'
       - 'node'
       - 'scripts/migrate_release.js'

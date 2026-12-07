@@ -2,26 +2,37 @@ import { parseImageDeliveryUrl } from '../services/images/imagePolicy.js';
 
 export const DIARY_ATTACHMENTS_BUCKET = 'diary-attachments';
 
-/** Accept only this project's uploaded image paths when a client publishes a diary. */
-export function isSchoolDiaryImageUrl(url, schoolId, supabaseUrl) {
+export const privateDiaryAttachmentsEnabled = () => process.env.DIARY_PRIVATE_ATTACHMENTS === 'true';
+
+const DIARY_MEDIA_PATH = /^[1-9]\d*\/(?:photos|class-diary|audio)\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.(?:jpg|jpeg|png|webp|mp3|mp4|mpeg|m4a|webm|wav)$/i;
+
+export function schoolDiaryMediaPath(url, schoolId, supabaseUrl) {
+  if (typeof url !== 'string' || !schoolId || !supabaseUrl) return null;
   const r2 = parseImageDeliveryUrl(url, DIARY_ATTACHMENTS_BUCKET, schoolId);
-  if (r2) return /^(?:[1-9]\d*)\/(?:photos|class-diary)\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.(?:jpg|jpeg|png|webp)$/i.test(r2.path);
-  if (typeof url !== 'string' || !schoolId || !supabaseUrl) return false;
+  if (r2) return DIARY_MEDIA_PATH.test(r2.path) ? r2.path : null;
+
   try {
     const parsed = new URL(url);
-    const origin = new URL(supabaseUrl);
-    if (parsed.origin !== origin.origin || parsed.username || parsed.password || parsed.hash) return false;
-    const prefix = `/storage/v1/object/public/${DIARY_ATTACHMENTS_BUCKET}/`;
-    if (!parsed.pathname.startsWith(prefix)) return false;
-    const path = decodeURIComponent(parsed.pathname.slice(prefix.length));
-    const parts = path.split('/');
-    return parts.length === 3
-      && parts[0] === String(schoolId)
-      && (parts[1] === 'photos' || parts[1] === 'class-diary')
-      && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.(?:jpg|jpeg|png|webp)$/i.test(parts[2]);
-  } catch {
-    return false;
-  }
+    if (parsed.origin !== new URL(supabaseUrl).origin || parsed.username || parsed.password || parsed.hash) return null;
+    const modes = privateDiaryAttachmentsEnabled() ? ['public', 'sign'] : ['public'];
+    for (const mode of modes) {
+      const prefix = `/storage/v1/object/${mode}/${DIARY_ATTACHMENTS_BUCKET}/`;
+      if (!parsed.pathname.startsWith(prefix)) continue;
+      const path = decodeURIComponent(parsed.pathname.slice(prefix.length));
+      if (path.startsWith(`${schoolId}/`) && DIARY_MEDIA_PATH.test(path)) return path;
+    }
+  } catch {}
+  return null;
+}
+
+/** Accept only this project's uploaded image paths when a client publishes a diary. */
+export function isSchoolDiaryImageUrl(url, schoolId, supabaseUrl) {
+  const path = schoolDiaryMediaPath(url, schoolId, supabaseUrl);
+  return Boolean(path && /\/(?:photos|class-diary)\/[^/]+\.(?:jpg|jpeg|png|webp)$/i.test(path));
+}
+
+export function canonicalDiaryMediaReference(path, supabaseUrl) {
+  return new URL(`/storage/v1/object/public/${DIARY_ATTACHMENTS_BUCKET}/${path}`, supabaseUrl).href;
 }
 
 export function diaryStoragePathFromUrl(url, bucket = DIARY_ATTACHMENTS_BUCKET) {

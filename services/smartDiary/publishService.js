@@ -11,6 +11,7 @@ import { isAfterDiaryNotificationCutoff } from '../diaryNotificationPolicy.js';
 import { DIARY_DIGEST_MESSAGE } from '../diaryDigestService.js';
 import { sendNotificationToUsers } from '../notificationService.js';
 import logger from '../../utils/logger.js';
+import { privateDiaryAttachmentsEnabled } from '../../utils/diaryStoragePath.js';
 
 export { isUuid, sanitizeDueDate, sanitizeSource };
 
@@ -156,6 +157,10 @@ export async function upsertDiaryEntry({
 }) {
   if (submissionId) {
     const existing = await findBySubmissionId(schoolId, submissionId);
+    if (privateDiaryAttachmentsEnabled() && existing
+        && (existing.created_by !== userInternalId || existing.class_section_id !== classSectionId)) {
+      throw Object.assign(new Error('Diary submission is already in use'), { status: 409 });
+    }
     if (existing) {
       return { entry: existing, createdNew: false, duplicate: true };
     }
@@ -237,6 +242,10 @@ export async function upsertDiaryEntry({
   } catch (error) {
     if (error.code === '23505' && submissionId) {
       const existing = await findBySubmissionId(schoolId, submissionId);
+      if (privateDiaryAttachmentsEnabled() && existing
+          && (existing.created_by !== userInternalId || existing.class_section_id !== classSectionId)) {
+        throw Object.assign(new Error('Diary submission is already in use'), { status: 409 });
+      }
       if (existing) return { entry: existing, createdNew: false, duplicate: true };
     }
     // Retry at most once, and only for this optional reference. The INSERT

@@ -4,7 +4,7 @@
 # Runtime: Node.js 20 + PostgreSQL 17 client utilities (pg_dump, pg_restore)
 # ====================================================================
 
-FROM node:20.18.0-bookworm-slim AS base
+FROM node:24.18.0-bookworm-slim AS base
 
 # Install required system tools & official PostgreSQL 17 client
 RUN apt-get update && apt-get install -y --no-install-recommends \

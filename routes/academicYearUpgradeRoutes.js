@@ -6,6 +6,8 @@ import { sendSuccess, sendError } from '../utils/apiResponse.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { carryForwardUnpaidFees } from '../services/defaulterCarryForward.js';
 import { carryForwardTransportUnpaid } from '../services/transportFeeService.js';
+import { calendarTimezone } from '../services/calendarTime.js';
+import { schoolToday } from '../services/attendanceCalendarModel.js';
 
 const router = express.Router();
 
@@ -45,8 +47,7 @@ router.get('/current', adminGuard, asyncHandler(async (req, res) => {
     await sql`
       INSERT INTO school_settings (school_id, key, value)
       VALUES (${schoolId}, 'active_academic_year_id', ${fallback.id})
-      ON CONFLICT (school_id, key)
-      DO UPDATE SET value = ${fallback.id}, updated_at = NOW()
+      ON CONFLICT (school_id, key) DO NOTHING
     `;
 
     return sendSuccess(res, schoolId, {
@@ -72,75 +73,34 @@ router.get('/current', adminGuard, asyncHandler(async (req, res) => {
   return sendSuccess(res, schoolId, year);
 }));
 
-/**
- * PUT /admin/academic-year/current
- * Set the active academic year for this school.
- */
-router.put('/current', adminGuard, asyncHandler(async (req, res) => {
+const setCurrentAcademicYear = asyncHandler(async (req, res) => {
   const schoolId = req.schoolId;
   const { academic_year_id } = req.body;
+  if (!academic_year_id) return sendError(res, 400, 'academic_year_id is required.');
 
-  if (!academic_year_id) {
-    return sendError(res, 400, 'academic_year_id is required.');
-  }
+  const year = await sql.begin(async tx => {
+    await tx`SELECT id FROM schools WHERE id = ${schoolId} FOR NO KEY UPDATE`;
+    const [year] = await tx`
+      SELECT id, code, start_date, end_date FROM academic_years
+      WHERE id = ${academic_year_id} AND school_id = ${schoolId} AND deleted_at IS NULL
+    `;
+    if (!year) return null;
 
-  // Verify the year exists and belongs to this school
-  const [year] = await sql`
-    SELECT id, code, start_date, end_date
-    FROM academic_years
-    WHERE id = ${academic_year_id}
-      AND school_id = ${schoolId}
-      AND deleted_at IS NULL
-  `;
+    await tx`
+      INSERT INTO school_settings (school_id, key, value)
+      VALUES (${schoolId}, 'active_academic_year_id', ${year.id})
+      ON CONFLICT (school_id, key)
+      DO UPDATE SET value = ${year.id}, updated_at = NOW()
+    `;
+    return year;
+  });
 
-  if (!year) {
-    return sendError(res, 404, 'Academic year not found.');
-  }
-
-  // Upsert into school_settings
-  await sql`
-    INSERT INTO school_settings (school_id, key, value)
-    VALUES (${schoolId}, 'active_academic_year_id', ${year.id})
-    ON CONFLICT (school_id, key)
-    DO UPDATE SET value = ${year.id}, updated_at = NOW()
-  `;
-
+  if (!year) return sendError(res, 404, 'Academic year not found.');
   return sendSuccess(res, schoolId, year);
-}));
+});
 
-/**
- * POST /admin/academic-year/set-current
- * Set the active academic year for this school (POST variant).
- */
-router.post('/set-current', adminGuard, asyncHandler(async (req, res) => {
-  const schoolId = req.schoolId;
-  const { academic_year_id } = req.body;
-
-  if (!academic_year_id) {
-    return sendError(res, 400, 'academic_year_id is required.');
-  }
-
-  const [year] = await sql`
-    SELECT id, code, start_date, end_date
-    FROM academic_years
-    WHERE id = ${academic_year_id}
-      AND school_id = ${schoolId}
-      AND deleted_at IS NULL
-  `;
-
-  if (!year) {
-    return sendError(res, 404, 'Academic year not found.');
-  }
-
-  await sql`
-    INSERT INTO school_settings (school_id, key, value)
-    VALUES (${schoolId}, 'active_academic_year_id', ${year.id})
-    ON CONFLICT (school_id, key)
-    DO UPDATE SET value = ${year.id}, updated_at = NOW()
-  `;
-
-  return sendSuccess(res, schoolId, year);
-}));
+router.put('/current', adminGuard, setCurrentAcademicYear);
+router.post('/set-current', adminGuard, setCurrentAcademicYear);
 
 /**
  * GET /admin/academic-year/preview
@@ -243,48 +203,43 @@ router.post('/upgrade', upgradeGuard, asyncHandler(async (req, res) => {
     return sendError(res, 400, 'from_year and to_year are required.');
   }
 
-  // 1. Resolve year codes to IDs
-  const [fromYear] = await sql`
-    SELECT id, code FROM academic_years
-    WHERE school_id = ${schoolId} AND code = ${fromYearCode} AND deleted_at IS NULL
-  `;
-  const [toYear] = await sql`
-    SELECT id, code FROM academic_years
-    WHERE school_id = ${schoolId} AND code = ${toYearCode} AND deleted_at IS NULL
-  `;
-
-  if (!fromYear) return sendError(res, 404, `Academic year "${fromYearCode}" not found.`);
-  if (!toYear) return sendError(res, 404, `Academic year "${toYearCode}" not found. Create it first via Academics > Academic Years.`);
-
-  // 2. Verify the school's current active year matches from_year (prevent double-upgrade)
-  const [activeSetting] = await sql`
-    SELECT value FROM school_settings
-    WHERE school_id = ${schoolId} AND key = 'active_academic_year_id'
-  `;
-
-  if (activeSetting?.value && activeSetting.value !== fromYear.id) {
-    return sendError(res, 409, `The school's active year is no longer "${fromYearCode}". A year upgrade may have already been performed.`);
-  }
-
-  // 3. Get max sort_order (final class)
-  const [maxClassRow] = await sql`
-    SELECT MAX(sort_order) as max_sort_order
-    FROM classes WHERE school_id = ${schoolId} AND deleted_at IS NULL
-  `;
-  const maxSortOrder = maxClassRow?.max_sort_order ?? 0;
-
-  if (maxSortOrder <= 0) {
-    return sendError(res, 400, 'Classes must have sort_order configured before performing an upgrade. Go to Academics > Classes and set the class order.');
-  }
-
-  // 4. Execute the transaction
   let upgradedCount = 0;
   let graduatedCount = 0;
   let carriedForwardCount = 0;
   let transportCarriedForwardCount = 0;
 
   try {
-    await sql.begin(async (tx) => {
+    const rejection = await sql.begin(async (tx) => {
+      await tx`SELECT id FROM schools WHERE id = ${schoolId} FOR NO KEY UPDATE`;
+      const [fromYear] = await tx`
+        SELECT id, code FROM academic_years
+        WHERE school_id = ${schoolId} AND code = ${fromYearCode} AND deleted_at IS NULL
+      `;
+      const [toYear] = await tx`
+        SELECT id, code FROM academic_years
+        WHERE school_id = ${schoolId} AND code = ${toYearCode} AND deleted_at IS NULL
+      `;
+      if (!fromYear) return [404, `Academic year "${fromYearCode}" not found.`];
+      if (!toYear) return [404, `Academic year "${toYearCode}" not found. Create it first via Academics > Academic Years.`];
+      if (fromYear.id === toYear.id) return [400, 'Select a different academic year to upgrade into.'];
+
+      const [activeSetting] = await tx`
+        SELECT value FROM school_settings
+        WHERE school_id = ${schoolId} AND key = 'active_academic_year_id'
+        FOR UPDATE
+      `;
+      if (activeSetting?.value && activeSetting.value !== fromYear.id) {
+        return [409, `The school's active year is no longer "${fromYearCode}". A year upgrade may have already been performed.`];
+      }
+
+      const [maxClassRow] = await tx`
+        SELECT MAX(sort_order) as max_sort_order
+        FROM classes WHERE school_id = ${schoolId} AND deleted_at IS NULL
+      `;
+      const maxSortOrder = maxClassRow?.max_sort_order ?? 0;
+      if (maxSortOrder <= 0) {
+        return [400, 'Classes must have sort_order configured before performing an upgrade. Go to Academics > Classes and set the class order.'];
+      }
       // 4a. Fetch all active enrollments for from_year
       const activeEnrollments = await tx`
         SELECT
@@ -337,7 +292,7 @@ router.post('/upgrade', upgradeGuard, asyncHandler(async (req, res) => {
       const enrollmentsToClose = [];
       const newEnrollments = [];
       const studentsToGraduate = [];
-      const today = new Date().toISOString().split('T')[0];
+      const today = schoolToday(await calendarTimezone(tx, schoolId));
 
       for (const enrollment of activeEnrollments) {
         enrollmentsToClose.push(enrollment.enrollment_id);
@@ -471,6 +426,7 @@ router.post('/upgrade', upgradeGuard, asyncHandler(async (req, res) => {
         )
       `;
     });
+    if (rejection) return sendError(res, ...rejection);
   } catch (txErr) {
     // Transaction rolled back automatically on error
     console.error('[academic-year-upgrade] Transaction failed:', txErr.message);
