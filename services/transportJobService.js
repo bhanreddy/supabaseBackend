@@ -16,7 +16,7 @@ import { runNightlyFineLateFeeScan, LATE_FEE_SCAN_JOB } from './fineLateFeeEngin
 import { runAdmissionSlaScan, ADMISSION_SLA_JOB_NAME } from './admissionSlaJobService.js';
 import { purgeExpiredDiaryPhotos } from './smartDiary/photoHistory.js';
 import { registerLeaveSubmissionJobs } from './leaveSubmissionJobService.js';
-import { enabledReleaseModules, scheduledLeaveNotificationsEnabled } from '../config/compatibilityRelease.js';
+import { enabledReleaseModules } from '../config/compatibilityRelease.js';
 import { withRetry } from '../utils/retry.js';
 
 export const TRANSPORT_MAINTENANCE_JOB = 'transport-nightly-maintenance';
@@ -37,7 +37,7 @@ function optionalJobs() {
   const modules = enabledReleaseModules();
   return {
     avatar_jobs: avatarProvider() === 'r2',
-    leave_submission_jobs: scheduledLeaveNotificationsEnabled(),
+    leave_submission_jobs: true,
     curriculum_jobs: modules.has('curriculum_v2')
       && ['NEXMAXX_OUTBOX_ENABLED', 'NEXMAXX_ASSET_RECOVERY_ENABLED', 'NEXMAXX_QUESTION_BANK_ENABLED'].some(key => process.env[key] === 'true'),
     fluency_jobs: modules.has('fluency_improver'),
@@ -90,7 +90,7 @@ async function startWorker(max, register) {
 }
 
 async function registerOptionalJobs(boss, jobs) {
-  if (jobs.leave_submission_jobs) await registerLeaveSubmissionJobs(boss);
+  await registerLeaveSubmissionJobs(boss);
   if (jobs.curriculum_jobs) await registerCurriculumJobs(boss,sql,logger);
   if (jobs.fluency_jobs) await registerFluencyRetention(boss,sql);
   if (jobs.avatar_jobs) {
@@ -112,14 +112,12 @@ export function startTransportJobs() {
     if (stopping) return;
     scheduledJobsReady = true;
     const jobs = optionalJobs();
-    if (Object.values(jobs).some(Boolean)) {
-      try {
-        optionalBoss = await startWorker(1, worker => registerOptionalJobs(worker, jobs));
-        if (optionalBoss) optionalJobsState = 'ready';
-      } catch (error) {
-        optionalJobsState = 'degraded';
-        logger.error({ code: error.code }, 'Optional scheduled workers failed to start');
-      }
+    try {
+      optionalBoss = await startWorker(1, worker => registerOptionalJobs(worker, jobs));
+      if (optionalBoss) optionalJobsState = 'ready';
+    } catch (error) {
+      optionalJobsState = 'degraded';
+      logger.error({ code: error.code }, 'Optional scheduled workers failed to start');
     }
   })().finally(() => { startPromise = undefined; });
   return startPromise;

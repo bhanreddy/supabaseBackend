@@ -16,6 +16,7 @@ Object.assign(process.env, {
   DIARY_DIGEST_HOUR: '16',
   DIARY_DIGEST_CRON: '0 16 * * *',
   DIARY_DIGEST_TIMEZONE: 'UTC',
+  LEAVE_SUBMISSION_SCHEDULED_ENABLED: 'false',
 });
 
 const schedules = [];
@@ -70,7 +71,6 @@ const { startTransportJobs, stopTransportJobs, isDiaryDigestJobsReady, getOption
 const { LEAVE_SUBMISSION_JOB } = await import('./leaveSubmissionJobService.js');
 
 test('diary digest is registered at 4:30 PM IST and the worker receives the matching minute cutoff', async () => {
-  process.env.LEAVE_SUBMISSION_SCHEDULED_ENABLED = 'true';
   assert.deepEqual(config.diaryDigestJobs, {
     enabled: true, cutoffHour: 16, cutoffMinute: 30, cron: '30 16 * * *', timezone: 'Asia/Kolkata',
   });
@@ -94,6 +94,7 @@ test('diary digest is registered at 4:30 PM IST and the worker receives the matc
     assert.equal(schedules.filter(({ name }) => name === DAILY_DIARY_DIGEST_JOB).length, 1);
     const leaveSchedules = schedules.filter(({ name }) => name === LEAVE_SUBMISSION_JOB);
     assert.equal(leaveSchedules.length, 1);
+    assert.equal(getOptionalJobStatus().leave_submission_jobs, 'ready');
     assert.equal(typeof workers.get(LEAVE_SUBMISSION_JOB), 'function');
     const { cron, options } = leaveSchedules[0];
     assert.equal(options.tz, 'Asia/Kolkata');

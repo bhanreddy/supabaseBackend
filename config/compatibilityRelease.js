@@ -1,6 +1,3 @@
-export const scheduledLeaveNotificationsEnabled = (env = process.env) =>
-  env.LEAVE_SUBMISSION_SCHEDULED_ENABLED === 'true';
-
 // Mixed-day records are displayed incorrectly by Android versions still in use.
 export const mixedDayLeaveEnabled = (env = process.env) =>
   env.NODE_ENV !== 'production' && env.LEAVE_MIXED_DAY_ENABLED === 'true';

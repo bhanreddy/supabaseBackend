@@ -15,7 +15,7 @@ import { applyBatch2Migrations, verifyBatch2Database } from './run_batch2_migrat
 import { applyBatch3Migrations, verifyBatch3Database } from './run_batch3_migrations.js';
 import { applyCurriculumMigrations } from './run_curriculum_migrations.js';
 import { applyRegisteredMigrations, verifyAuthoringCatalog } from './nexmaxx/migrationPipeline.js';
-import { enabledReleaseModules, scheduledLeaveNotificationsEnabled } from '../config/compatibilityRelease.js';
+import { enabledReleaseModules } from '../config/compatibilityRelease.js';
 import { applyImageSchema, checkImageSchema } from '../services/images/imageSchema.js';
 
 const feeCollectionReferencesMigration = '20261206_fee_collection_references.sql';
@@ -98,7 +98,7 @@ async function applyCompatibilityRelease(db) {
   if (modules.has('school_copilot')) await applyRegisteredMigrations(db, [
     '20261109_sic_conversations.sql', '20261109_sic_event_document_pages.sql', '20261109_sic_feedback.sql',
   ]);
-  if (scheduledLeaveNotificationsEnabled()) await applyNamedSqlMigration(db, leaveSubmissionOutboxMigrationName, 4681120);
+  await applyNamedSqlMigration(db, leaveSubmissionOutboxMigrationName, 4681120);
   if (process.env.AVATAR_STORAGE_PROVIDER === 'r2') await applyNamedSqlMigration(db, avatarR2CleanupMigrationName, 49300930);
   if (process.env.IMAGE_STORAGE_PROVIDER === 'r2' || process.env.IMAGE_STORAGE_REGISTRY_ENABLED === 'true') await applyImageSchema(db);
 }
@@ -333,6 +333,9 @@ async function verifyCompatibilityRelease(db) {
   `;
   if (!leave?.normalizes_legacy || !leave.validates_details) throw new Error('Apply the rollback-compatible half-day leave migration');
 
+  const [outbox] = await db`SELECT to_regclass('public.leave_submission_outbox') AS name`;
+  if (!outbox?.name) throw new Error('Missing leave submission outbox. Run the --leave-submission-outbox migration.');
+
   if (process.env.NODE_ENV === 'production') {
     const [mixed] = await db`SELECT 1 FROM public.leave_applications WHERE half_day AND start_date <> end_date LIMIT 1`;
     if (mixed) throw new Error('Existing mixed-day leave records require reconciliation before a compatibility release');
@@ -357,7 +360,6 @@ async function verifyCompatibilityRelease(db) {
     const [feedback] = await db`SELECT 1 FROM schema_migrations WHERE filename = '20261109_sic_feedback.sql'`;
     if (!feedback) throw new Error('Missing Copilot feedback migration');
   }
-  if (scheduledLeaveNotificationsEnabled()) required.push('leave_submission_outbox');
   if (process.env.AVATAR_STORAGE_PROVIDER === 'r2') required.push('avatar_object_cleanup');
   if (process.env.IMAGE_STORAGE_PROVIDER === 'r2' || process.env.IMAGE_STORAGE_REGISTRY_ENABLED === 'true') await checkImageSchema(db);
   for (const table of required) {
@@ -590,11 +592,10 @@ export async function verifyReleaseDatabase(db) {
   if (leavePartialCheck?.columns !== 2) throw new Error('Partial-day leave migration is missing');
   if (process.env.SCHOOLIMS_REQUIRE_FINANCE_MIGRATIONS === 'true') {
     const [finance] = await db`
-      SELECT to_regclass('public.fee_collection_references') AS fee_references,
-        EXISTS (SELECT 1 FROM schema_migrations WHERE filename = ${receiptNumberWidthMigration}) AS receipt_width
+      SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE filename = ${receiptNumberWidthMigration}) AS receipt_width
     `;
-    if (!finance?.fee_references || !finance.receipt_width) {
-      throw new Error('Apply the fee collection references and receipt number width migrations before deploying');
+    if (!finance?.receipt_width) {
+      throw new Error('Apply the receipt number width migration before deploying');
     }
   }
   return { ready: true, migrationScope: 'Batches 1-3 + Staff Attendance V2 + Smart Popup Manager + Academic Calendar + Academic Planner + Content Engine + Database Backups + Library', freshBaseline: readReleaseBaseline().manifest.id };

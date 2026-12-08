@@ -7,6 +7,8 @@ import { PGlite } from '@electric-sql/pglite';
 
 const userId = '11111111-1111-4111-8111-111111111111';
 const personId = '22222222-2222-4222-8222-222222222222';
+const localAdmin = '33333333-3333-4333-8333-333333333333';
+const foreignAdmin = '44444444-4444-4444-8444-444444444444';
 
 test('fresh compatible expansion allows an old-server insert and date edit', async t => {
   const pg = new PGlite();
@@ -42,7 +44,10 @@ test('partial-day storage and leave routes preserve totals, sessions and tenant 
       created_at timestamptz DEFAULT now(), CHECK(end_date >= start_date),
       CONSTRAINT chk_leave_half_day_single_date CHECK(half_day = false OR start_date = end_date));
     INSERT INTO persons VALUES('${personId}', 'Employee');
-    INSERT INTO users VALUES('${userId}','${personId}',1,'active',null);
+    INSERT INTO users VALUES('${userId}','${personId}',1,'active',null),
+      ('${localAdmin}', null, 1, 'active', null), ('${foreignAdmin}', null, 2, 'active', null);
+    INSERT INTO roles VALUES (gen_random_uuid(), 'admin');
+    INSERT INTO user_roles SELECT users.id, roles.id FROM users CROSS JOIN roles WHERE users.person_id IS NULL;
     INSERT INTO leave_applications(school_id,applicant_id,leave_type,start_date,end_date,half_day,reason)
       VALUES(1,'${userId}','sick','2026-10-01','2026-10-01',true,'Legacy');
   `);
@@ -101,31 +106,43 @@ test('partial-day storage and leave routes preserve totals, sessions and tenant 
   } });
   const { default: router } = await import('../routes/leavesRoutes.js');
   const app = express(); app.use(express.json());
-  app.use((req, res, next) => { req.schoolId = Number(req.headers['x-test-school'] || 1); req.user = { internal_id: userId, roles: [], permissions: [] }; next(); });
+  app.use((req, res, next) => {
+    const isAdmin = req.headers['x-test-admin'] === 'true';
+    req.schoolId = Number(req.headers['x-test-school'] || 1);
+    req.user = { internal_id: isAdmin ? localAdmin : userId, roles: isAdmin ? ['admin'] : [], permissions: [] };
+    next();
+  });
   app.use('/leaves', router);
   app.use((err, req, res, next) => res.status(500).json({ error: err.message }));
   const server = app.listen(0, '127.0.0.1');
   await new Promise(resolve => server.once('listening', resolve));
   t.after(() => new Promise(resolve => server.close(resolve)));
   const base = `http://127.0.0.1:${server.address().port}/leaves`;
-  const request = async (body, method = 'POST', suffix = '', school = 1) => {
-    const response = await fetch(base + suffix, { method, headers: { 'content-type': 'application/json', 'x-test-school': String(school) }, ...(body ? { body: JSON.stringify(body) } : {}) });
+  const request = async (body, method = 'POST', suffix = '', school = 1, asAdmin = false) => {
+    const response = await fetch(base + suffix, { method, headers: { 'content-type': 'application/json', 'x-test-school': String(school), 'x-test-admin': String(asAdmin) }, ...(body ? { body: JSON.stringify(body) } : {}) });
     return { status: response.status, body: await response.json() };
   };
   const input = { leave_type: 'sick', start_date: '2026-11-18', end_date: '2026-11-20', half_day: true, half_day_date: '2026-11-19', half_day_period: 'morning', reason: 'Appointment' };
   delete process.env.LEAVE_MIXED_DAY_ENABLED;
-  delete process.env.LEAVE_SUBMISSION_SCHEDULED_ENABLED;
+  // A legacy deployment setting must never restore immediate submission alerts.
+  process.env.LEAVE_SUBMISSION_SCHEDULED_ENABLED = 'false';
   assert.equal((await request(input)).status, 400);
   const olderClient = await request({ leave_type: 'sick', start_date: '2026-10-02', end_date: '2026-10-02', half_day: true, reason: 'Appointment' });
   assert.equal(olderClient.status, 201, JSON.stringify(olderClient.body));
   assert.equal(olderClient.body.data.leave.half_day_period, 'unspecified');
   assert.equal(olderClient.body.data.leave.total_days, 0.5);
+  const olderLeaveId = olderClient.body.data.leave.id;
   const moved = await request({ start_date: '2026-10-03', end_date: '2026-10-03' }, 'PUT', `/${olderClient.body.data.leave.id}`);
   assert.equal(moved.status, 200, JSON.stringify(moved.body));
   assert.equal(moved.body.data.leave.half_day_date.slice(0, 10), '2026-10-03');
-  assert.deepEqual((await pg.query('SELECT leave_id FROM leave_submission_outbox')).rows, []);
+  assert.deepEqual((await pg.query('SELECT leave_id FROM leave_submission_outbox')).rows, [{ leave_id: olderLeaveId }]);
+  assert.deepEqual(immediate, []);
+  const approved = await request({ status: 'approved' }, 'PUT', `/${olderLeaveId}`, 1, true);
+  assert.equal(approved.status, 200, JSON.stringify(approved.body));
+  assert.equal(approved.body.data.leave.status, 'approved');
+  assert.equal(immediate.length, 1);
+  assert.deepEqual(immediate[0].slice(0, 2), [[userId], 'LEAVE_APPROVED']);
   process.env.LEAVE_MIXED_DAY_ENABLED = 'true';
-  process.env.LEAVE_SUBMISSION_SCHEDULED_ENABLED = 'true';
   for (const change of [{ half_day_period: null }, { half_day_date: '2026-11-21' }, { start_date: '2026-02-30' }, { end_date: '2026-11-17' }]) {
     assert.equal((await request({ ...input, ...change })).status, 400);
   }
@@ -151,23 +168,15 @@ test('partial-day storage and leave routes preserve totals, sessions and tenant 
   assert.equal(partial.status, 200, JSON.stringify(partial.body));
   assert.equal((await request(null, 'GET', `/${leave.id}`)).body.data.total_days, 1.5);
 
-  const queued = (await pg.query('SELECT leave_id, school_id FROM leave_submission_outbox')).rows;
-  assert.deepEqual(queued, [{ leave_id: leave.id, school_id: 1 }]);
-  assert.deepEqual(immediate, []);
+  const queued = (await pg.query('SELECT leave_id, school_id FROM leave_submission_outbox ORDER BY queued_at, leave_id')).rows;
+  assert.deepEqual(queued, [{ leave_id: olderLeaveId, school_id: 1 }, { leave_id: leave.id, school_id: 1 }]);
 
-  const localAdmin = '33333333-3333-4333-8333-333333333333';
-  const foreignAdmin = '44444444-4444-4444-8444-444444444444';
-  await pg.exec(`
-    INSERT INTO users VALUES ('${localAdmin}', null, 1, 'active', null), ('${foreignAdmin}', null, 2, 'active', null);
-    INSERT INTO roles VALUES (gen_random_uuid(), 'admin');
-    INSERT INTO user_roles SELECT users.id, roles.id FROM users CROSS JOIN roles WHERE users.person_id IS NULL;
-    UPDATE leave_submission_outbox SET queued_at = '2026-11-20T02:29:00Z';
-  `);
+  await pg.exec(`UPDATE leave_submission_outbox SET queued_at = '2026-11-20T02:29:00Z'`);
   const afterCutoff = await request({ ...input, start_date: '2026-11-23', end_date: '2026-11-23', half_day: false, half_day_date: null, half_day_period: null });
   assert.equal(afterCutoff.status, 201);
   const afterCutoffId = afterCutoff.body.data.leave.id;
   await pg.query('UPDATE leave_submission_outbox SET queued_at = $1 WHERE leave_id = $2', ['2026-11-20T02:30:01Z', afterCutoffId]);
-  assert.deepEqual(immediate, []);
+  assert.equal(immediate.length, 1);
 
   const [{ id: cancelledId }] = await sql`
     INSERT INTO leave_applications(school_id, applicant_id, leave_type, start_date, end_date, status)
@@ -187,10 +196,11 @@ test('partial-day storage and leave routes preserve totals, sessions and tenant 
   } });
   assert.equal((await runAt('2026-11-20T02:29:59Z')).completed, 0);
   assert.deepEqual(sends, []);
-  assert.deepEqual(await runAt('2026-11-20T02:30:30Z'), { completed: 1, deferred: 1, failed: 0, schoolErrors: 0 });
+  assert.deepEqual(await runAt('2026-11-20T02:30:30Z'), { completed: 2, deferred: 1, failed: 0, schoolErrors: 0 });
   await runAt('2026-11-20T02:30:45Z');
   await runAt('2026-11-20T02:31:00Z');
   assert.equal(sends.length, 1);
+  assert.equal(sends[0].context.idempotencyKey, `leave-submission:${leave.id}`);
   assert.equal(sends[0].context.dispatchDeadline, Date.parse('2026-11-20T02:31:00Z'));
   assert.equal((await runAt('2026-11-20T14:30:30Z')).completed, 2);
   assert.equal(sends.length, 3);

@@ -7,7 +7,7 @@ import { sendNotificationToUsers } from '../services/notificationService.js';
 import { translateFields } from '../services/geminiTranslator.js';
 import { emitSchoolEvent, AUTOMATION_EVENTS } from '../services/automationEventService.js';
 import { handleStaffLeaveCancelled } from '../services/leaveSubstitutionService.js';
-import { mixedDayLeaveEnabled, scheduledLeaveNotificationsEnabled } from '../config/compatibilityRelease.js';
+import { mixedDayLeaveEnabled } from '../config/compatibilityRelease.js';
 import {
   LEAVE_PAYROLL_TREATMENTS,
   attachLeavePayrollContext,
@@ -165,38 +165,17 @@ router.post('/', requirePermission('leaves.apply'), asyncHandler(async (req, res
     reason_te = te.reason || null;
   } catch (e) {}
 
-  const scheduled = scheduledLeaveNotificationsEnabled();
   const [leave] = await sql`
     WITH submitted AS (
       INSERT INTO leave_applications (school_id, applicant_id, leave_type, start_date, end_date, half_day, half_day_date, half_day_period, reason, reason_te)
       VALUES (${schoolId}, ${req.user.internal_id}, ${leave_type}, ${start_date}, ${end_date}, ${details.half_day}, ${details.half_day_date}, ${details.half_day_period}, ${reason}, ${reason_te})
       RETURNING *
-    )
-    ${scheduled ? sql`, queued AS (
+    ), queued AS (
       INSERT INTO leave_submission_outbox (leave_id, school_id)
       SELECT id, school_id FROM submitted
-    )` : sql``}
+    )
     SELECT * FROM submitted
   `;
-
-  if (!scheduled) {
-    void (async () => {
-      try {
-        const admins = await sql`
-          SELECT DISTINCT u.id FROM users u
-          JOIN user_roles ur ON ur.user_id = u.id
-          JOIN roles r ON r.id = ur.role_id
-          WHERE u.school_id = ${schoolId} AND u.deleted_at IS NULL
-            AND u.account_status = 'active' AND r.code = 'admin'
-        `;
-        if (admins.length) {
-          await sendNotificationToUsers(admins.map(({ id }) => id), 'LEAVE_SUBMITTED', { message: 'New leave request submitted.' });
-        }
-      } catch (error) {
-        req.log?.warn({ code: error.code }, 'Immediate leave notification failed');
-      }
-    })();
-  }
 
   return sendSuccess(res, req.schoolId, { message: 'Leave application submitted', leave: { ...leave, total_days: leaveTotalDays(leave) } }, 201);
 }));

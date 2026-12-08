@@ -806,13 +806,10 @@ async function findApprovedPartialPaymentPermission({ schoolId, studentFeeId, am
   return row || null;
 }
 
-async function findPostedFeeReference(schoolId, reference, legacyReferences) {
+async function findPostedFeeReference(schoolId, references) {
   const [row] = await sql`
-    SELECT transaction_ref FROM public.fee_collection_references
-    WHERE school_id = ${schoolId} AND transaction_ref = ${reference}
-    UNION ALL
     SELECT transaction_ref FROM fee_transactions
-    WHERE school_id = ${schoolId} AND transaction_ref = ANY(${legacyReferences}::text[])
+    WHERE school_id = ${schoolId} AND transaction_ref = ANY(${references}::text[])
     LIMIT 1
   `;
   return row?.transaction_ref || null;
@@ -840,7 +837,7 @@ async function handleFeeCollection(req, res, successMessage) {
   }
 
   try {
-    const duplicate = await findPostedFeeReference(req.schoolId, transaction_ref, [transaction_ref]);
+    const duplicate = await findPostedFeeReference(req.schoolId, [transaction_ref]);
     if (duplicate) return res.status(409).json({ error: `Transaction reference '${duplicate}' already exists` });
     const feeBalance = await getStudentFeeBalance(student_fee_id, req.schoolId);
     if (!feeBalance) {
@@ -991,8 +988,11 @@ router.post('/collect-multi', requirePermission('fees.collect'), requireFeeColle
   }
 
   try {
-    const duplicate = await findPostedFeeReference(req.schoolId, transaction_ref, normalized.map((_, index) => `${transaction_ref}-${index + 1}`));
-    if (duplicate) return res.status(409).json({ error: `Transaction reference '${duplicate}' already exists` });
+    if (normalized.length > 0) {
+      const references = normalized.map((_, index) => `${transaction_ref}-${index + 1}`);
+      const duplicate = await findPostedFeeReference(req.schoolId, references);
+      if (duplicate) return res.status(409).json({ error: `Transaction reference '${duplicate}' already exists` });
+    }
     const canBypassApproval = canBypassUnderpaymentApproval(req.user);
     const partialEnabled = await isPartialFeePaymentEnabled(req.schoolId);
     const balances = [];

@@ -272,7 +272,6 @@ export async function enrichFeeTransaction(transaction, schoolId) {
  */
 export async function executeTermFeePayment(params) {
   const { transaction, fee } = await sql.begin(async (tx) => {
-    await claimFeeCollectionReference(tx, params.schoolId, params.transaction_ref);
     const result = await postTermFeePayment(tx, params);
 
     if (params.partialApprovalRequestId) {
@@ -322,21 +321,6 @@ export async function executeTermFeePayment(params) {
  * Returns a single receipt-shaped object plus the per-fee line items, suitable
  * for printing one combined receipt.
  */
-async function claimFeeCollectionReference(tx, schoolId, reference) {
-  if (!reference) {
-    throw Object.assign(new Error('transaction_ref is required. Generate a UUID for cash payments.'), { status: 400 });
-  }
-  const [claim] = await tx`
-    INSERT INTO public.fee_collection_references (school_id, transaction_ref)
-    VALUES (${assertTenantScope(schoolId)}, ${reference})
-    ON CONFLICT (school_id, transaction_ref) DO NOTHING
-    RETURNING transaction_ref
-  `;
-  if (!claim) {
-    throw Object.assign(new Error(`Transaction reference '${reference}' already exists`), { status: 409 });
-  }
-}
-
 export async function executeCombinedTermFeePayment({
   items,
   fineItems = [],
@@ -366,7 +350,6 @@ export async function executeCombinedTermFeePayment({
   const receiptGroup = randomUUID();
 
   const { postedTransactions, receipt, finePayments } = await sql.begin(async (tx) => {
-    await claimFeeCollectionReference(tx, schoolId, transaction_ref);
     if (items.length > 0) {
       await tx`
         SELECT id FROM student_fees

@@ -322,7 +322,7 @@ async function sendBatch(tokens, {
   const now = Date.now();
   const deadline = timeSensitive
     ? Math.min(now + 600_000, expiresAt ? new Date(expiresAt).getTime() : Infinity)
-    : null;
+    : dispatchDeadline;
 
   const message = {
     tokens,
@@ -594,9 +594,14 @@ async function retrySend(tokens, originalMessage, dispatchDeadline) {
   let latest = new Map(tokens.map((token) => [token, { token, success: false, errorCode: 'dispatch_error' }]));
   for (let attempt = 1; attempt <= FCM_MAX_RETRIES && pending.length; attempt += 1) {
     await sleep(250 * (2 ** (attempt - 1)));
-    if (dispatchDeadline !== null && Date.now() >= dispatchDeadline) break;
+    const now = Date.now();
+    if (dispatchDeadline !== null && now >= dispatchDeadline) break;
+    const message = { ...originalMessage, tokens: pending };
+    if (dispatchDeadline !== null) {
+      message.android = { ...message.android, ttl: Math.min(message.android.ttl, dispatchDeadline - now) };
+    }
     try {
-      const response = await withFcmTimeout(admin.messaging().sendEachForMulticast({ ...originalMessage, tokens: pending }));
+      const response = await withFcmTimeout(admin.messaging().sendEachForMulticast(message));
       const result = buildTokenResults(pending, response.responses);
       result.forEach((entry) => latest.set(entry.token, entry));
       success += response.successCount;

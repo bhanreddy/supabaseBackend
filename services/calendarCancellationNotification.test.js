@@ -23,13 +23,14 @@ async function db(strings, ...values) {
     return recipients.map(({ user_id }) => ({ id: user_id, value: 'true' }));
   }
   if (query.includes('FROM notification_config')) return [];
-  if (query.includes('u.id AS user_id')) return recipients;
+  if (query.includes('u.id AS user_id')) return recipients.filter(({ user_id }) => values[0].includes(user_id));
   if (query.includes('INSERT INTO notification_events')) {
     return [{ id: `inbox-${values[4]}`, user_id: values[4] }];
   }
   if (query.includes('FROM user_devices ud')) {
     if (state.onTokenLookup) state.onTokenLookup();
-    return recipients.map((recipient) => ({ ...recipient, fcm_token: `token-${recipient.user_id}` }));
+    return recipients.filter(({ user_id }) => values[0].includes(user_id))
+      .map((recipient) => ({ ...recipient, fcm_token: `token-${recipient.user_id}` }));
   }
   throw new Error(`Unexpected query: ${query}`);
 }
@@ -40,6 +41,8 @@ mock.module('../config/firebase.js', {
     messaging: () => ({
       sendEachForMulticast: async (message) => {
         state.messages.push(message);
+        const outcome = state.onSend?.();
+        if (outcome) return outcome;
         return {
           successCount: message.tokens.length,
           failureCount: 0,
@@ -69,6 +72,31 @@ beforeEach(() => {
   state.settingKeys = [];
   state.hasAudience = true;
   state.onTokenLookup = null;
+  state.onSend = null;
+});
+
+test('scheduled leave pushes and retries expire at the end of the slot', async (t) => {
+  const dispatchDeadline = Date.parse('2026-11-20T14:31:00Z');
+  let time = dispatchDeadline - 10_000;
+  t.mock.method(Date, 'now', () => time);
+  state.onSend = () => {
+    if (state.messages.length !== 1) return;
+    time += 1_000;
+    return {
+      successCount: 0,
+      failureCount: 1,
+      responses: [{ success: false, error: { code: 'messaging/server-unavailable' } }],
+    };
+  };
+  const report = await sendNotificationToUsersWithReport([recipients[0].user_id], 'LEAVE_SUBMITTED', {
+    message: 'New leave request submitted.',
+  }, { recipientSchoolId: schoolId, requireInbox: true, dispatchDeadline });
+
+  assert.equal(report.successCount, 1);
+  assert.deepEqual(state.messages.map(message => message.android.ttl), [10_000, 9_000]);
+  for (const message of state.messages) {
+    assert.equal(message.apns.headers['apns-expiration'], String(dispatchDeadline / 1000));
+  }
 });
 
 test('scheduled leave delivery does not start FCM sends if token lookup runs past the slot', async (t) => {
