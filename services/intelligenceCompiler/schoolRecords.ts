@@ -47,7 +47,7 @@ const slotSchema = z.object({
   starts_at: z.string(), ends_at: z.string(), room: z.string().nullable(),
 });
 
-function queryTag(db: Database) {
+export function queryTag(db: Database) {
   return (strings: TemplateStringsArray, ...values: unknown[]) => {
     const text = strings.reduce((query, part, index) => query + (index === 0 ? '' : `$${index}`) + part, '');
     return db.query(text, values);

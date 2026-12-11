@@ -15,10 +15,12 @@ import { performance } from 'node:perf_hooks';
 import { attendancePercentage } from './analytics.js';
 import { version } from './contracts.js';
 import { reportDetails, reportPeriod, reportVariants } from './reportSources.js';
-import type { Clarification, Intent, Locale } from './contracts.js';
+import type { CanonicalQuery, Clarification, Intent, Locale } from './contracts.js';
 import { getConversation, saveContext } from './conversation.js';
 import { compile, packs } from './parser.js';
 import { allowed, operations, plan } from './planner.js';
+import { readExtendedReport } from './extendedReports.js';
+import { extendedIntents } from './wireSchema.js';
 import { getAbsentList, getAttendanceWarnings, getClassAttendance, getDailyAttendance, getOverdueSchoolFees, getRepeatedAbsences, getTallies, getUnmarkedClasses, resolveScopes } from './repository.js';
 import type { Actor, Database, Target } from './repository.js';
 import { templates } from './responses.js';
@@ -26,8 +28,11 @@ import { allowedApprovalTypes } from '../../services/approvalAccess.js';
 
 type Membership = { roles: string[]; permissions: string[]; today: string; academic_planner_enabled?: boolean };
 type Input = { text: string; locale?: Locale; conversation_id?: string };
-export function capabilities(membership: Membership) {
-  const intents = (Object.keys(operations) as Intent[]).filter(intent => allowed(operations[intent], membership));
+const v2Intents = new Set<string>(extendedIntents);
+type ExecuteOptions = { extended?: boolean; resolved?: CanonicalQuery; expectedMessageId?: string | null };
+export function capabilities(membership: Membership, extended = false) {
+  const intents = (Object.keys(operations) as Intent[]).filter(intent =>
+    (extended || !v2Intents.has(intent)) && allowed(operations[intent], membership));
   return {
     version, intents,
     reports: intents.flatMap(intent => {
@@ -54,24 +59,29 @@ export function capabilities(membership: Membership) {
   };
 }
 
-async function executeRaw(db: Database, actor: Actor, membership: Membership, input: Input) {
+async function executeRaw(db: Database, actor: Actor, membership: Membership, input: Input, options: ExecuteOptions) {
   const start = performance.now();
   const id = randomUUID();
   const base = { version, message_id: id };
   const conversation = input.conversation_id ? await getConversation(db, actor, input.conversation_id, true) : null;
   if (input.conversation_id && !conversation) return { error: 'CONVERSATION_NOT_FOUND' } as const;
+  if (options.expectedMessageId !== undefined && conversation?.last_message_id !== options.expectedMessageId) {
+    return { error: 'CONVERSATION_BUSY' } as const;
+  }
   const last = conversation?.state;
-  const context = last && allowed(operations[last.intent], membership) ? last : undefined;
+  const context = last && (options.extended || !v2Intents.has(last.intent)) && allowed(operations[last.intent], membership) ? last : undefined;
   const previous = context && !('awaiting' in context) ? context : undefined;
   const pending = context && 'awaiting' in context ? context : undefined;
   const parseStart = performance.now();
-  const parsed = compile(input.text, membership.today, previous, input.locale, pending);
+  const parsed = options.resolved ? { ir: options.resolved } as ReturnType<typeof compile>
+    : compile(input.text, membership.today, previous, input.locale, pending);
   const parser_ms = performance.now() - parseStart;
   const clarify = (code: Clarification, locale: Locale, suggestion?: string) => ({
     ...base, status: 'clarification', locale, code, text: templates[locale].clarify[code],
     suggestion, execution: { parser_ms, total_ms: performance.now() - start },
   } as const);
   if (!('ir' in parsed)) {
+    if (!options.extended && parsed.pending && v2Intents.has(parsed.pending.intent)) return clarify('unsupported', parsed.locale);
     if (parsed.pending) {
       if (!allowed(operations[parsed.pending.intent], membership)) return { error: 'FORBIDDEN' } as const;
       if (conversation) await saveContext(db, actor, conversation.id, parsed.pending, id);
@@ -80,6 +90,7 @@ async function executeRaw(db: Database, actor: Actor, membership: Membership, in
     const suggestion = proposed && 'ir' in proposed && plan(proposed.ir, membership) ? parsed.suggestion : undefined;
     return clarify(parsed.code, parsed.locale, suggestion);
   }
+  if (!options.extended && v2Intents.has(parsed.ir.intent)) return clarify('unsupported', parsed.ir.locale);
   const resolutionStart = performance.now();
   const planned = plan(parsed.ir, membership);
   if (!planned) return { error: 'FORBIDDEN' } as const;
@@ -92,6 +103,30 @@ async function executeRaw(db: Database, actor: Actor, membership: Membership, in
     module: operations[intent].module, date_range, record_count, retrieved_at: fetchedAt,
     calculation: operations[intent].calculation, calculation_version: version, limitations: [text.sourceFreshness], tables: reportDetails[intent]?.tables, filters: ir.filters,
   });
+  if (ir.output === 'operations_report') {
+    const matches = ir.filters.length ? await resolveScopes(db, actor.schoolId, ir.filters, time_range) : [];
+    if (ir.filters.length && matches[0]?.length !== 1) {
+      return clarify(matches[0]?.length ? 'ambiguous' : 'unknown_scope', locale);
+    }
+    const canManageNotices = membership.roles.includes('admin') || membership.permissions.includes('notices.manage');
+    const extended = await readExtendedReport(db, actor.schoolId, membership.today, canManageNotices, ir, matches[0]?.[0]);
+    if ('code' in extended) {
+      if (conversation) await saveContext(db, actor, conversation.id, {
+        awaiting: 'exam_required', intent: 'exams.missing_marks', locale, filters: [],
+      }, id);
+      return clarify(extended.code, locale);
+    }
+    const { recordCount, ...answer } = extended.report;
+    if (conversation) {
+      const { reference: _reference, ...record } = ir;
+      await saveContext(db, actor, conversation.id, extended.referenceId ? { ...record, reference_id: extended.referenceId } : record, id);
+    }
+    return {
+      ...base, status: 'answer', locale, intent: ir.intent, text: extended.text, answer: { ...answer, format: ir.output },
+      source: sourceFor(ir.intent, recordCount), visualization: null,
+      execution: { parser_ms, database_ms: performance.now() - resolutionStart, total_ms: performance.now() - start },
+    } as const;
+  }
   if (ir.intent === 'fees.class_defaulters' || ir.intent === 'admissions.enquiries_summary'
     || ir.intent === 'staff.pending_leave' || ir.intent === 'complaints.pending_summary' || ir.intent === 'administration.attention_items') {
     const databaseStart = performance.now();
@@ -494,13 +529,15 @@ async function executeRaw(db: Database, actor: Actor, membership: Membership, in
   if (ir.intent === 'fees.collection_summary') {
     const databaseStart = performance.now();
     const result = await getFeeCollection(db, actor.schoolId, time_range);
+    const comparisonRange = options.extended ? ir.comparison_range : undefined;
+    const comparison = comparisonRange ? { ...comparisonRange, ...await getFeeCollection(db, actor.schoolId, comparisonRange) } : undefined;
     const database_ms = performance.now() - databaseStart;
     const retrieved_at = new Date().toISOString();
     if (conversation) await saveContext(db, actor, conversation.id, ir, id);
     return {
       ...base, status: 'answer', locale, intent: ir.intent,
-      text: text.feeCollection(result.total_collected),
-      answer: { format: 'financial_summary', currency: 'INR', ...result },
+      text: comparison ? `${text.feeCollection(result.total_collected)} / ${comparison.from} – ${comparison.to} · INR ${comparison.total_collected}` : text.feeCollection(result.total_collected),
+      answer: { format: 'financial_summary', currency: 'INR', ...result, ...(comparison ? { comparison } : {}) },
       visualization: null,
       source: { module: 'fees', retrieved_at, date_range: time_range, record_count: result.transaction_count,
         calculation: 'posted_fee_collections', calculation_version: version },
@@ -715,8 +752,8 @@ async function executeRaw(db: Database, actor: Actor, membership: Membership, in
 }
 
 
-export async function execute(db: Database, actor: Actor, membership: Membership, input: Input) {
-  const result = await executeRaw(db, actor, membership, input);
+export async function execute(db: Database, actor: Actor, membership: Membership, input: Input, options: ExecuteOptions = {}) {
+  const result = await executeRaw(db, actor, membership, input, options);
   if ('status' in result && result.status === 'answer') {
     return { ...result, source: { ...result.source, limitations: [templates[result.locale].sourceFreshness], tables: reportDetails[result.intent].tables } };
   }

@@ -35,6 +35,43 @@ for (const [phrase, intent, locale, filters] of golden) {
   test(phrase, () => assert.deepEqual(compile(phrase, today), { ir: ir(intent, locale, filters) }));
 }
 
+test('natural Telugu and mixed questions keep the exact report, section and dates', () => {
+  for (const phrase of ['ఈరోజు 7B లో ఎంతమంది రాలేదు?', 'ఈ రోజు ౭ బీ తరగతిలో ఎంతమంది రాలేదు?', 'ఈరోజు 7B క్లాస్ లో ఎన్ని పిల్లలు బడికి రాలేదు?']) {
+    assert.deepEqual(compile(phrase, today), { ir: ir('attendance.count_absent', 'te-IN', [{ grade: 7, section: 'B' }], { from: today, to: today }) });
+  }
+  for (const phrase of ['పోయిన నెల fee collection ఎంత?', 'గత నెల ఫీజు కలెక్షన్ ఎంత?', 'పోయిన నెల fee వసూళ్లు ఎంత?']) {
+    const result = compile(phrase, today).ir;
+    assert.equal(result.intent, 'fees.collection_summary');
+    assert.equal(result.locale, 'te-IN');
+    assert.deepEqual(result.time_range, { from: '2026-10-01', to: '2026-10-31' });
+  }
+});
+
+test('an unclear Telugu fee transcript suggests a question with the same month before any report runs', () => {
+  for (const [phrase, from, to] of [
+    ['ఈ నెల fees collection అయితా?', '2026-11-01', today],
+    ['పోయిన నెల fee వసూళ్లు అయిందా?', '2026-10-01', '2026-10-31'],
+  ]) {
+    const result = compile(phrase, today);
+    assert.equal(result.code, 'unsupported');
+    const proposed = compile(result.suggestion, today).ir;
+    assert.equal(proposed.intent, 'fees.collection_summary');
+    assert.deepEqual(proposed.time_range, { from, to });
+  }
+});
+
+test('Telugu section and date alternatives require a specific answer before compiling', () => {
+  const section = compile('ఈరోజు 7B లేదా 7D లో ఎంతమంది రాలేదు?', today);
+  assert.equal(section.code, 'section_required');
+  assert.deepEqual(compile('7D', today, undefined, 'te-IN', section.pending).ir.filters, [{ grade: 7, section: 'D' }]);
+  assert.equal(compile('ఈరోజు 7B లేదా 8A లో ఎంతమంది రాలేదు?', today).code, 'ambiguous');
+  assert.equal(compile('ఈరోజు 7B లేదా 7D లో ఎంతమంది బడికి రాలేదో చెప్పగలరా?', today).code, 'section_required');
+  const date = compile('పోయిన నెల లేదా ఈ నెల fee collection ఎంత?', today);
+  assert.equal(date.code, 'date_required');
+  assert.equal(compile('పోయిన నెల లేదా ఈ నెల', today, undefined, 'te-IN', date.pending).code, 'date_required');
+  assert.deepEqual(compile('పోయిన నెల', today, undefined, 'te-IN', date.pending).ir.time_range, { from: '2026-10-01', to: '2026-10-31' });
+});
+
 test('turns retain the absolute date and can switch language and class', () => {
   const first = compile('How many students were absent yesterday?', today).ir;
   const scoped = compile('౮ తరగతి సంగతి ఏమిటి?', '2026-11-10', first).ir;

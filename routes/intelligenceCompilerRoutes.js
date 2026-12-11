@@ -1,10 +1,14 @@
 import { localizedErrors } from '../dist/intelligenceCompiler/responses.js';
 import { Router } from 'express';
 import { rateLimit } from 'express-rate-limit';
+import multer from 'multer';
 import { emptyBody, feedbackRequest, identifier, legacyQuery, requestSchema, schoolIdSchema, version } from '../dist/intelligenceCompiler/contracts.js';
 import { createConversation, deleteConversation, getConversation, listConversations, recordFeedback } from '../dist/intelligenceCompiler/conversation.js';
 import { capabilities, execute } from '../dist/intelligenceCompiler/engine.js';
-import { replySchema } from '../dist/intelligenceCompiler/wireSchema.js';
+import { replySchema, extendedIntents, reportsV2 } from '../dist/intelligenceCompiler/wireSchema.js';
+import { prepareLanguageRequest, resolveWithLanguageAssistance } from '../dist/intelligenceCompiler/languageAssistance.js';
+import { reserveLanguageBudget } from '../dist/intelligenceCompiler/languageBudget.js';
+import { maxVoiceBytes, teluguTranscript, teluguVoiceCost } from '../dist/intelligenceCompiler/teluguVoice.js';
 import { allowed, operations } from '../dist/intelligenceCompiler/planner.js';
 import { getMembership } from '../dist/intelligenceCompiler/repository.js';
 import { sendSuccess } from '../utils/apiResponse.js';
@@ -18,6 +22,8 @@ const errors = {
   ANSWER_NOT_FOUND: [404, 'This answer is no longer available for feedback.'],
   CONVERSATION_BUSY: [409, 'Wait for the current conversation request to finish.'],
   RATE_LIMITED: [429, 'Too many requests. Try again shortly.'],
+  VOICE_BUDGET_EXHAUSTED: [409, 'The monthly online voice limit has been reached.'],
+  VOICE_DUPLICATE: [409, 'This recording was already submitted.'],
   SERVICE_UNAVAILABLE: [503, 'SchoolIMS Copilot is temporarily unavailable.'],
 };
 
@@ -28,13 +34,20 @@ function sendFailure(res, code) {
   return res.status(status).json({ version, code, error: res.locals.sicLocale && res.locals.sicLocale !== 'en-IN' ? localized ?? error : error });
 }
 
-function describe(conversation, membership) {
-  const { state, ...metadata } = conversation;
-  const visible = state && allowed(operations[state.intent], membership);
+const v2Intents = new Set(extendedIntents);
+const uploadVoice = multer({ storage: multer.memoryStorage(), limits: { fileSize: maxVoiceBytes + 1, files: 1, fields: 0 } }).single('audio');
+
+function canUseTeluguVoice(membership) {
+  return membership?.telugu_voice_enabled && Object.values(operations).some(operation => allowed(operation, membership));
+}
+
+function describe(conversation, membership, extended) {
+  const { state, last_message_id: _lastMessage, ...metadata } = conversation;
+  const visible = state && (extended || !v2Intents.has(state.intent)) && allowed(operations[state.intent], membership);
   return { ...metadata, last_intent: visible ? state.intent : null, locale: visible ? state.locale : null };
 }
 
-export function createCompilerRouter(store) {
+export function createCompilerRouter(store, { languageProvider, teluguVoiceProvider, androidWhisper = false } = {}) {
   const router = Router();
   const verified = (req, res, next) => {
     res.locals.sicLocale = ['en-IN', 'te-IN', 'hi-IN'].includes(req.body?.locale) ? req.body.locale
@@ -58,19 +71,22 @@ export function createCompilerRouter(store) {
     keyGenerator: (_req, res) => `${res.locals.sicActor.schoolId}:${res.locals.sicActor.userId}`,
     handler: (_req, res) => sendFailure(res, 'RATE_LIMITED'),
   });
-  const handle = (bodySchema, run) => [verified, limiter, async (req, res) => {
+  const handle = (bodySchema, run, afterTransaction) => [verified, limiter, async (req, res) => {
     const parsed = bodySchema?.safeParse(req.body);
     const id = req.params.id;
     if ((parsed && !parsed.success) || !legacyQuery.safeParse(req.query).success
       || (id !== undefined && !identifier.safeParse(id).success)) return sendFailure(res, 'INVALID_REQUEST');
     const actor = res.locals.sicActor;
     const start = performance.now();
+    const extended = req.get('Accept') === reportsV2;
+    const idempotency = identifier.safeParse(req.get('Idempotency-Key'));
     try {
-      const result = await store.transaction(async (db) => {
+      let result = await store.transaction(async (db) => {
         const membership = await getMembership(db, actor);
         if (!membership) return { error: 'FORBIDDEN' };
-        return run(db, actor, membership, id, parsed?.data);
+        return run(db, actor, membership, id, parsed?.data, extended, idempotency.data);
       });
+      if (afterTransaction) result = await afterTransaction(result, actor);
       req.log?.info({
         event: 'sic_request', school_id: actor.schoolId,
         intent: result.data?.intent, locale: result.data?.locale, outcome: result.error ?? result.data?.status ?? 'ok',
@@ -84,26 +100,92 @@ export function createCompilerRouter(store) {
     }
   }];
 
-  router.get('/capabilities', ...handle(null, (_db, _actor, membership) => ({ data: capabilities(membership) })));
-  router.post('/conversations', ...handle(emptyBody, async (db, actor, membership) => {
-    const row = await createConversation(db, actor);
-    return row ? { data: describe(row, membership), status: 201 } : { error: 'CONVERSATION_LIMIT' };
-  }));
-  router.get('/conversations', ...handle(null, async (db, actor, membership) => ({
-    data: { items: (await listConversations(db, actor)).map(row => describe(row, membership)) },
+  router.get('/capabilities', ...handle(null, (_db, _actor, membership, _id, _body, extended) => ({
+    data: { ...capabilities(membership, extended), ...(extended ? {
+      android_whisper: androidWhisper && membership.android_whisper_enabled,
+      language_assistance: !!languageProvider && membership.language_assistance_enabled,
+      telugu_voice: !!teluguVoiceProvider && !!canUseTeluguVoice(membership),
+    } : {}) },
   })));
-  router.get('/conversations/:id', ...handle(null, async (db, actor, membership, id) => {
+  router.post('/voice/transcribe', verified, limiter, async (req, res) => {
+    const requestId = identifier.safeParse(req.get('Idempotency-Key'));
+    const actor = res.locals.sicActor;
+    if (!legacyQuery.safeParse(req.query).success || !requestId.success || !req.is('multipart/form-data')) {
+      return sendFailure(res, 'INVALID_REQUEST');
+    }
+    if (!teluguVoiceProvider || req.get('Accept') !== reportsV2) return sendFailure(res, 'FORBIDDEN');
+    try {
+      const membership = await store.transaction(db => getMembership(db, actor));
+      if (!canUseTeluguVoice(membership)) return sendFailure(res, 'FORBIDDEN');
+      const invalidUpload = await new Promise(resolve => uploadVoice(req, res, resolve));
+      const wav = req.file?.buffer;
+      const cost = !invalidUpload && wav && teluguVoiceCost(wav);
+      if (res.destroyed) return;
+      if (!cost) return sendFailure(res, 'INVALID_REQUEST');
+
+      const controller = new AbortController();
+      const cancel = () => controller.abort();
+      res.once('close', cancel);
+      try {
+        const reservation = await store.transaction(db => reserveLanguageBudget(db, actor.userId, requestId.data, cost));
+        if (controller.signal.aborted) return;
+        if (reservation !== 'reserved') return sendFailure(res, reservation === 'duplicate' ? 'VOICE_DUPLICATE' : 'VOICE_BUDGET_EXHAUSTED');
+        const started = performance.now();
+        const result = teluguTranscript.safeParse({ transcript: await teluguVoiceProvider(wav, controller.signal) });
+        if (controller.signal.aborted) return;
+        req.log?.info({ event: 'sic_telugu_voice', outcome: result.success ? 'ok' : 'unavailable', provider_ms: performance.now() - started });
+        if (!result.success) return sendFailure(res, 'SERVICE_UNAVAILABLE');
+        return sendSuccess(res, actor.schoolId, { transcript: result.data.transcript, locale: 'te-IN' });
+      } finally {
+        res.off('close', cancel);
+      }
+    } catch {
+      req.log?.warn({ event: 'sic_telugu_voice', outcome: 'failed' });
+      if (!res.destroyed) return sendFailure(res, 'SERVICE_UNAVAILABLE');
+    } finally {
+      req.file?.buffer.fill(0);
+    }
+  });
+  router.post('/conversations', ...handle(emptyBody, async (db, actor, membership, _id, _body, extended) => {
+    const row = await createConversation(db, actor);
+    return row ? { data: describe(row, membership, extended), status: 201 } : { error: 'CONVERSATION_LIMIT' };
+  }));
+  router.get('/conversations', ...handle(null, async (db, actor, membership, _id, _body, extended) => ({
+    data: { items: (await listConversations(db, actor)).map(row => describe(row, membership, extended)) },
+  })));
+  router.get('/conversations/:id', ...handle(null, async (db, actor, membership, id, _body, extended) => {
     const row = await getConversation(db, actor, id);
-    return row ? { data: describe(row, membership) } : { error: 'CONVERSATION_NOT_FOUND' };
+    return row ? { data: describe(row, membership, extended) } : { error: 'CONVERSATION_NOT_FOUND' };
   }));
   router.delete('/conversations/:id', ...handle(null, async (db, actor, _membership, id) =>
     await deleteConversation(db, actor, id) ? { data: { deleted: true } } : { error: 'CONVERSATION_NOT_FOUND' }));
   router.post('/feedback', ...handle(feedbackRequest, async (db, actor, _membership, _id, input) =>
     await recordFeedback(db, actor, input.conversation_id, input.message_id, input.rating)
       ? { data: { recorded: true } } : { error: 'ANSWER_NOT_FOUND' }));
-  router.post('/query', ...handle(requestSchema, async (db, actor, membership, _id, input) => {
-    const data = await execute(db, actor, membership, input);
-    return 'error' in data ? data : { data: { ...replySchema.parse(data), execution: data.execution } };
+  const validateReply = data => 'error' in data ? data : { data: { ...replySchema.parse(data), execution: data.execution } };
+  router.post('/query', ...handle(requestSchema, async (db, actor, membership, _id, input, extended, requestId) => {
+    const data = await execute(db, actor, membership, input, { extended });
+    const reply = validateReply(data);
+    if (!languageProvider || !membership.language_assistance_enabled || !extended || !requestId || !input.conversation_id
+      || data.status !== 'clarification' || data.code !== 'unsupported' || data.suggestion) return reply;
+    const request = prepareLanguageRequest(input.text, membership.today, data.locale, membership);
+    if (!request) return reply;
+    const conversation = await getConversation(db, actor, input.conversation_id);
+    return conversation ? { ...reply, assistance: {
+      request, input, requestId, today: membership.today, expectedMessageId: conversation.last_message_id,
+    } } : reply;
+  }, async (reply, actor) => {
+    if (!reply.assistance) return reply;
+    const { request, input, requestId, today, expectedMessageId } = reply.assistance;
+    const resolved = await resolveWithLanguageAssistance(store, languageProvider, actor.userId, requestId, request);
+    if (!resolved) return reply;
+    return store.transaction(async db => {
+      const membership = await getMembership(db, actor);
+      if (!membership) return { error: 'FORBIDDEN' };
+      if (!membership.language_assistance_enabled || membership.today !== today) return reply;
+      const data = await execute(db, actor, membership, input, { extended: true, resolved, expectedMessageId });
+      return validateReply(data);
+    });
   }));
   return router;
 }

@@ -2,6 +2,7 @@ import { relativeDateRange, type RelativeDate } from './periods.js';
 import { admissionRef, pendingSchema, canonicalSchema, day, documentTerms, version } from './contracts.js';
 import type { CalendarPeriod, CanonicalQuery, Clarification, DateRange, Locale, PendingQuestion, Scope } from './contracts.js';
 import { operations } from './planner.js';
+import { extendedIntents } from './wireSchema.js';
 import { en } from './language/en.js';
 import { hi } from './language/hi.js';
 import { te } from './language/te.js';
@@ -26,7 +27,7 @@ function language(text: string, fallback: Locale): Locale {
 }
 
 type DateExpression = RelativeDate | DateRange;
-type Uncertainty = 'section_required' | 'amount_required';
+type Uncertainty = 'section_required' | 'date_required' | 'amount_required' | 'ambiguous';
 type Candidate = { uncertainty?: Uncertainty; command: Command; scopes: Scope[]; date?: DateExpression; terms?: string; period?: CalendarPeriod; minimum?: number; amount?: string };
 type Part = { uncertainty?: Uncertainty; end: number; scope?: Scope; date?: DateExpression; terms?: string; period?: CalendarPeriod; minimum?: number; amount?: string };
 
@@ -123,14 +124,32 @@ function simpleScopeAt(tokens: string[], start: number, pack: LanguagePack): Par
 }
 
 const alternatives = new Set(['or', 'and', '/', 'లేదా', 'या']);
+function bareScopeAt(tokens: string[], start: number, pack: LanguagePack): Part[] {
+  const fallback = /^([1-9]|1[0-2])([a-z])$/.exec(tokens[start] ?? '');
+  const precise = simpleScopeAt(tokens, start, pack);
+  const separatedGrade = pack === te && /^(?:[1-9]|1[0-2])$/.test(tokens[start] ?? '') ? Number(tokens[start]) : null;
+  const separatedSection = tokens[start + 1] ?? '';
+  const letter = Object.hasOwn(sectionCharMap, separatedSection) ? sectionCharMap[separatedSection]! : separatedSection;
+  if (!precise.length && separatedGrade !== null && /^[a-z]$/.test(letter)) {
+    return [{ end: start + 2, scope: { grade: separatedGrade, section: letter.toUpperCase() } }];
+  }
+  return !precise.length && fallback ? [{ end: start + 1, scope: {
+    grade: Number(fallback[1]), section: fallback[2]!.toUpperCase(),
+  } }] : precise;
+}
+
 function scopeAt(tokens: string[], start: number, pack: LanguagePack): Part[] {
-  const scopes = simpleScopeAt(tokens, start, pack);
-  return scopes.flatMap(part => {
-    const second = tokens[part.end + 1] ?? '';
-    if (part.scope?.section && alternatives.has(tokens[part.end] ?? '') && /^[a-z]$/.test(sectionCharMap[second] ?? second)) {
-      return [part, { ...part, end: part.end + 2, uncertainty: 'section_required' }];
-    }
-    return [part];
+  return bareScopeAt(tokens, start, pack).flatMap(part => {
+    if (!part.scope?.section || !alternatives.has(tokens[part.end] ?? '')) return [part];
+    const next = part.end + 1;
+    const second = tokens[next] ?? '';
+    const shorthand: Part[] = /^[a-z]$/.test(sectionCharMap[second] ?? second)
+      ? [{ ...part, end: next + 1, uncertainty: 'section_required' }] : [];
+    const spelledOut = tokens[part.end] === 'and' ? [] : bareScopeAt(tokens, next, pack).map((other): Part => ({
+      ...part, end: other.end, uncertainty: other.scope?.grade === part.scope?.grade && other.scope?.section
+        ? 'section_required' : 'ambiguous',
+    }));
+    return [part, ...shorthand, ...spelledOut];
   });
 }
 
@@ -143,7 +162,7 @@ const monthNumbers = new Map([
 ].flatMap(names => names.split(' ').map((name, i) => [name, String(i + 1).padStart(2, '0')] as const)));
 
 const dateShape = /^\d{4}-\d{2}-\d{2}$/;
-function dateAt(tokens: string[], start: number, pack: LanguagePack): Part[] {
+function singleDateAt(tokens: string[], start: number, pack: LanguagePack): Part[] {
   const relative = datePhrases.get(pack)!.flatMap(({ words, date }) => {
     return words.every((word, index) => word === tokens[start + index]) ? [{ end: start + words.length, date }] : [];
   });
@@ -166,6 +185,16 @@ function dateAt(tokens: string[], start: number, pack: LanguagePack): Part[] {
     { end: start + 1, date: { from, to: from } },
     ...(tokens[start + 1] === pack.rangeSeparator && dateShape.test(to) ? [{ end: start + 3, date: { from, to } }] : []),
   ];
+}
+
+function dateAt(tokens: string[], start: number, pack: LanguagePack): Part[] {
+  return singleDateAt(tokens, start, pack).flatMap(part => {
+    const connector = tokens[part.end];
+    if (!connector || connector === 'and' || !alternatives.has(connector)) return [part];
+    return [part, ...singleDateAt(tokens, part.end + 1, pack).map((other): Part => ({
+      end: other.end, uncertainty: 'date_required',
+    }))];
+  });
 }
 
 function searchTermsAt(tokens: string[], offset: number): Part[] {
@@ -285,6 +314,56 @@ function candidates(text: string, speechCleanup = false): Candidate[] {
   });
 }
 
+const fillerWords = ('kids pupils missing missing out turn turned up skipped bunked received brought money came roll roster ' +
+  'next upcoming notices diary submission submitted pending collections shop collected compare period due enough ' +
+  'lo entha evaru ee roju ninna fees kitna tha aaj kal bacche nahi aaye kitne pichle mahine iss hafte ' +
+  'పిల్లలు రాలేదు రాలేదో వచ్చారు ఎంత ఎంతమంది ఎన్ని ఈరోజు నిన్న ఈనెల పోయినవారం వసూలైంది ' +
+  'बच्चे कितने आए नहीं आज कल इस महीने जमा हुआ बाकी कितना').split(/\s+/u);
+const safeWords = new Set([
+  ...fillerWords,
+  ...packs.flatMap(pack => [
+    ...Object.keys(pack.aliases), ...Object.values(pack.aliases), ...Object.keys(pack.dates), ...Object.keys(pack.periods),
+    ...Object.values(pack.rules).flat(),
+  ]).flatMap(phrase => normalize(phrase).match(/[\p{L}\p{M}]+/gu) ?? []),
+]);
+
+function longestSlots(tokens: string[], find: (tokens: string[], at: number, pack: LanguagePack) => Part[]) {
+  const result: { start: number; part: Part }[] = [];
+  for (let start = 0; start < tokens.length; start++) {
+    const parts = packs.flatMap(pack => find(tokens, start, pack)).sort((a, b) => b.end - a.end);
+    const best = parts[0];
+    if (!best) continue;
+    if (parts.some(part => part.end === best.end && JSON.stringify(part) !== JSON.stringify(best))) return null;
+    result.push({ start, part: best });
+    start = best.end - 1;
+  }
+  return result;
+}
+
+export function safeLanguageInput(text: string) {
+  if (/@|https?:|\b(?:admission (?:no|number|id)|phone|aadhaar|student named|password|roll number)\b/iu.test(text)) return null;
+  const normalized = normalize(text).replace(/[,;،]/gu, ' ');
+  const tokens = normalized.trim().split(/\s+/u);
+  const dates = longestSlots(tokens, dateAt);
+  const scopes = longestSlots(tokens, scopeAt);
+  if (!dates || !scopes || dates.length > 1 || scopes.length > 1 || [...dates, ...scopes].some(item => item.part.uncertainty)) return null;
+  const explicitDate = dates[0];
+  const explicitScope = scopes[0];
+  if (explicitDate && explicitScope && explicitDate.start < explicitScope.part.end && explicitScope.start < explicitDate.part.end) return null;
+  const masked = [...tokens];
+  for (const item of [explicitDate, explicitScope]) {
+    if (!item) continue;
+    for (let i = item.start; i < item.part.end; i++) masked[i] = i === item.start ? (item === explicitDate ? '[date]' : '[class]') : '';
+  }
+  // Unknown words, names and unrecognized numbers never leave the server.
+  const words = masked.filter(Boolean).map(word => /^\[(?:class|date)\]$/.test(word)
+    ? word : /^[\p{L}\p{M}]+$/u.test(word) && safeWords.has(word) ? word : '[masked]');
+  if (words.filter(word => !word.startsWith('[')).length < 2
+    || masked.some(word => !word.startsWith('[') && /\d/u.test(word))) return null;
+  const date = explicitDate?.part.date;
+  return { maskedText: words.join(' '), date, scope: explicitScope?.part.scope };
+}
+
 // Restrict suggestions to the grammar vocabulary. A suggestion never executes.
 const corrections = ['absent', 'attendance', 'students', 'yesterday', 'compare'];
 function oneEdit(left: string, right: string): boolean {
@@ -297,7 +376,13 @@ function oneEdit(left: string, right: string): boolean {
     || (a[0] === b[1] && a[1] === b[0] && a.slice(2) === b.slice(2));
 }
 
-function suggest(text: string): string | undefined {
+function suggest(text: string, locale: Locale): string | undefined {
+  if (locale === 'te-IN') {
+    const tokens = text.split(' ');
+    const feeQuestion = singleDateAt(tokens, 0, te).find(({ end }) =>
+      /^(?:fees? collection|ఫీజు కలెక్షన్|fees? వసూళ్లు) (?:అయితా|అయిందా)$/u.test(tokens.slice(end).join(' ')));
+    if (feeQuestion) return `${tokens.slice(0, feeQuestion.end).join(' ')} ఎంత ఫీజు వసూలైంది?`;
+  }
   if (!/^[a-z0-9 -]+$/.test(text)) return;
   const words = text.split(' ');
   if (words.length > 15) return;
@@ -310,6 +395,30 @@ function suggest(text: string): string | undefined {
 }
 
 export type ParseResult = { ir: CanonicalQuery } | { code: Clarification; locale: Locale; suggestion?: string; pending?: PendingQuestion };
+
+const reportIntents = new Set<string>(extendedIntents);
+const monthReports = new Set(['certificates.issued', 'academics.assignment_completion']);
+
+function compileExtended(candidate: Candidate, today: string, locale: Locale, previous?: CanonicalQuery): ParseResult | undefined {
+  const follow = candidate.command === 'follow_date' || candidate.command === 'follow_class';
+  const prior = follow && previous?.output === 'operations_report' ? previous : undefined;
+  const intent = prior?.intent ?? candidate.command;
+  if (!reportIntents.has(intent)) return;
+  const { date, terms, scopes } = candidate;
+  const shift = (days: number) => new Date(Date.parse(today) + days * 86_400_000).toISOString().slice(0, 10);
+  const time_range = typeof date === 'string' ? relativeDateRange(today, date) : date ?? prior?.time_range ?? (
+    intent === 'calendar.upcoming' ? { from: today, to: shift(6) }
+      : monthReports.has(intent) ? relativeDateRange(today, 'this_month') : { from: today, to: today });
+  if (intent === 'calendar.upcoming' ? time_range.from < today : time_range.to > today) return { code: 'invalid_date', locale };
+  if (intent === 'diary.coverage' && time_range.from < shift(-14)) return { code: 'invalid_date', locale };
+  if (date && !monthReports.has(intent) && intent !== 'calendar.upcoming' && intent !== 'diary.coverage') return { code: 'invalid_date', locale };
+  if (intent === 'exams.missing_marks' && !terms) return { code: 'exam_required', locale,
+    pending: { awaiting: 'exam_required', intent, locale, filters: [] } };
+  if (intent === 'academics.syllabus_coverage' && scopes.some(scope => scope.section)) return { code: 'unsupported', locale };
+  const parsed = canonicalSchema.safeParse({ version, intent, entity: 'school', output: 'operations_report', locale, time_range,
+    filters: scopes.length ? scopes : prior?.filters ?? [], ...(terms ? { reference: terms } : {}) });
+  return parsed.success ? { ir: parsed.data } : { code: 'unsupported', locale };
+}
 
 const snapshotIntents = new Set<CanonicalQuery['intent']>([
   'fees.class_defaulters', 'admissions.enquiries_summary', 'staff.pending_leave', 'complaints.pending_summary', 'administration.attention_items',
@@ -340,7 +449,7 @@ function completeSlot(pending: PendingQuestion, input: string): Candidate | unde
   const tokens = input.split(' ');
   const base = { command: pending.intent, scopes: pending.filters, date: pending.time_range };
   if (pending.awaiting === 'date_required') {
-    const dates = packs.flatMap(pack => dateAt(tokens, 0, pack));
+    const dates = packs.flatMap(pack => singleDateAt(tokens, 0, pack));
     const match = dates.find(part => part.end === tokens.length);
     return match ? { ...base, date: match.date } : undefined;
   }
@@ -354,7 +463,7 @@ function completeSlot(pending: PendingQuestion, input: string): Candidate | unde
   if (typeof section === 'string' && /^[a-z]$/.test(section)) {
     return { ...base, scopes: [{ ...pending.filters[0], section: section.toUpperCase() }] };
   }
-  const full = packs.flatMap(pack => simpleScopeAt(tokens, 0, pack)).find(part =>
+  const full = packs.flatMap(pack => bareScopeAt(tokens, 0, pack)).find(part =>
     part.end === tokens.length && part.scope?.grade === pending.filters[0]?.grade && part.scope?.section);
   return full?.scope ? { ...base, scopes: [full.scope] } : undefined;
 }
@@ -372,15 +481,26 @@ export function compile(text: string, today: string, previous?: CanonicalQuery, 
   const unique = [...new Map(matches.map(candidate => [JSON.stringify(candidate), candidate])).values()];
   const only = unique.length === 1 ? unique[0] : undefined;
   const completed = pending?.awaiting === 'date_required' && only?.command === 'follow_date'
-    ? { command: pending.intent, scopes: pending.filters, date: only.date } as Candidate
+    ? { command: pending.intent, scopes: pending.filters, date: only.date, uncertainty: only.uncertainty } as Candidate
     : pending && completeSlot(pending, input);
-  const candidate = completed ?? unique[0];
+  const examName = pending?.awaiting === 'exam_required' && !unique.length ? documentTerms.safeParse(literal) : undefined;
+  const candidate = completed ?? unique[0] ?? (examName?.success
+    ? { command: 'exams.missing_marks', scopes: [], terms: examName.data } as Candidate : undefined);
   if (unique.length > 1) return { code: 'ambiguous', locale };
   if (!candidate) {
     const code = questionsNeedingDetail.get(input);
-    return code ? { code, locale } : { code: 'unsupported', locale, suggestion: suggest(input) };
+    return code ? { code, locale } : { code: 'unsupported', locale, suggestion: suggest(input, locale) };
   }
+  if (candidate.command === 'follow_compare_date') {
+    if (previous?.intent !== 'fees.collection_summary' || !candidate.date) return { code: 'context_required', locale };
+    const comparison_range = typeof candidate.date === 'string' ? relativeDateRange(today, candidate.date) : candidate.date;
+    const merged = canonicalSchema.safeParse({ ...previous, comparison_range, locale });
+    return merged.success && comparison_range.to <= today ? { ir: merged.data } : { code: 'invalid_date', locale };
+  }
+  if (candidate.uncertainty === 'ambiguous') return { code: 'ambiguous', locale };
   if (candidate.uncertainty) return requestSlot(candidate.uncertainty, candidate, today, locale);
+  const extended = compileExtended(candidate, today, locale, previous);
+  if (extended) return extended;
   const { date, scopes, terms, period } = candidate;
   const command = candidate.command === 'incomplete_registers' ? 'attendance.unmarked_classes'
     : candidate.command === 'fees_above' ? 'fees.overdue_school_fees'

@@ -514,12 +514,22 @@ app.use('/api/anecdotes', anecdoteRouter);
 if (copilotEnabled) {
     const { createCompilerRouter } = await import('./routes/intelligenceCompilerRoutes.js');
     const { statementTimeoutMs } = await import('./dist/intelligenceCompiler/planner.js');
+    const { openAILanguageProvider } = await import('./dist/intelligenceCompiler/languageAssistance.js');
+    const { sarvamTeluguProvider } = await import('./dist/intelligenceCompiler/teluguVoice.js');
+    const sicLanguageKey = process.env.SIC_OPENAI_API_KEY?.trim();
+    const sicSarvamKey = process.env.SIC_SARVAM_API_KEY?.trim() || process.env.SARVAM_API_KEY?.trim();
     app.use('/api/v1/intelligence', createCompilerRouter({
         transaction: (run) => sql.begin(async (tx) => {
             await tx`SELECT set_config('statement_timeout', ${String(statementTimeoutMs)}, true)`;
             await tx`SET LOCAL lock_timeout = '250ms'`;
             return run({ query: (text, parameters = []) => tx.unsafe(text, parameters) });
         }),
+    }, {
+        languageProvider: process.env.SIC_LANGUAGE_ASSISTANCE_ENABLED === 'true' && sicLanguageKey
+            ? openAILanguageProvider(sicLanguageKey) : undefined,
+        teluguVoiceProvider: process.env.SIC_TELUGU_VOICE_ENABLED === 'true' && sicSarvamKey
+            ? sarvamTeluguProvider(sicSarvamKey) : undefined,
+        androidWhisper: process.env.SIC_ANDROID_WHISPER_ENABLED === 'true',
     }));
 }
 app.use('/api/v1/intelligence', intelligenceRouter);

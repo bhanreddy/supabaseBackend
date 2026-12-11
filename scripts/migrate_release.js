@@ -97,6 +97,7 @@ async function applyCompatibilityRelease(db) {
   if (modules.has('fluency_improver')) await applyNamedSqlMigration(db, '20261115_fluency_improver.sql', 2026111501, { once: true });
   if (modules.has('school_copilot')) await applyRegisteredMigrations(db, [
     '20261109_sic_conversations.sql', '20261109_sic_event_document_pages.sql', '20261109_sic_feedback.sql',
+    '20261211_sic_language_usage.sql',
   ]);
   await applyNamedSqlMigration(db, leaveSubmissionOutboxMigrationName, 4681120);
   if (process.env.AVATAR_STORAGE_PROVIDER === 'r2') await applyNamedSqlMigration(db, avatarR2CleanupMigrationName, 49300930);
@@ -356,7 +357,7 @@ async function verifyCompatibilityRelease(db) {
   if (modules.has('school_copilot')) {
     if (process.env.SIC_ENABLED !== 'true') throw new Error('Set SIC_ENABLED=true before enabling school_copilot');
     await import('../routes/intelligenceCompilerRoutes.js');
-    required.push('sic_conversations', 'sic_event_document_pages');
+    required.push('sic_conversations', 'sic_event_document_pages', 'sic_language_usage');
     const [feedback] = await db`SELECT 1 FROM schema_migrations WHERE filename = '20261109_sic_feedback.sql'`;
     if (!feedback) throw new Error('Missing Copilot feedback migration');
   }

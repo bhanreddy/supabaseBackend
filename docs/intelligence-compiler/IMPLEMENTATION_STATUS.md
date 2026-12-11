@@ -1,5 +1,15 @@
 # Implementation status
 
+## Android dictation and Copilot report expansion
+
+Clients opting into the expanded Copilot contract can use 59 reports. The eight additions cover notices, issued certificates, class diary coverage, upcoming events, missing marks, syllabus coverage, assignment completion, and intervention status. Existing clients continue to receive the original catalog.
+
+- **Android dictation pilot.** Use a native Android build with the Whisper runtime, then set `SIC_ANDROID_WHISPER_ENABLED=true` and the pilot school's `sic_android_whisper_enabled` school setting to `true`. The optional 59,707,625-byte model downloads inside Copilot. The original device microphone is still available. Start with the feature disabled until the physical-device speech evaluation passes.
+- **Language assistance pilot.** Apply `20261211_sic_language_usage.sql` through the normal migration process. Set `SIC_LANGUAGE_ASSISTANCE_ENABLED=true`, supply `SIC_OPENAI_API_KEY` as a backend secret, and set `sic_language_assistance_enabled=true` in the pilot school's settings. Usage is reserved before a paid request and checked against an ₹8 monthly provider budget per signed-in account. Missing credentials, exhausted budgets, or model failures fall back to the local clarification. Both pilot settings default to disabled.
+- **Online Telugu voice pilot.** Use an Android build with the Telugu recorder and the existing language-usage migration. Configure `SARVAM_API_KEY` as a backend secret, set `SIC_TELUGU_VOICE_ENABLED=true`, and set `sic_telugu_voice_enabled=true` only for pilot schools. If configured, the dedicated `SIC_SARVAM_API_KEY` takes precedence. Verify the Sarvam workspace's audio retention and model-training settings before enabling real school use. The Copilot Telugu tab asks the user to opt in and review the transcript. The device microphone remains available for a fresh recording. Sarvam and language assistance share the same ₹8 monthly allowance. SchoolIMS discards the audio after the transcription request.
+- **Telugu release gate.** Score at least 100 held-out recordings from at least 10 speakers across Telangana and Andhra Pradesh, with 50 Telugu and 50 Telugu–English questions on target Android phones. Check the report, class, section and date. Release only after at least 95% exact matches in each group and zero incorrect scopes answered without clarification.
+- **Verification.** Run the compiler suite with `SIC_COPILOT_WIRE_FIXTURES` set and give the same fixture path to the frontend Copilot Jest suite. The Android release AAR and emulator smoke test verify native integration. Validate real Telugu, Hindi, English, and mixed speech on target phones before enabling offline dictation for a school.
+
 Updated 11 November 2026. Inspection established **43** registry operations, **71 passing backend tests** plus one skipped fixture export, and **16 passing Expo tests** plus one skipped wire test. The registry now contains **45 read operations**. Overdue library loans and dated enrollment comparisons are new capabilities. Incomplete registers, weekly workload, exact school-fee thresholds and ledger × payment-method groups extend existing operations.
 
 ## Voice input and spoken answers
@@ -32,7 +42,7 @@ See the [Principal question catalog](PRINCIPAL_QUESTION_CATALOG.md), [Intent cat
 
 ## Activation
 
-Build with `npm run build:sic`. The feature remains opt-in through `SIC_ENABLED=true`. An environment that has never activated the compiler needs the existing [conversation](../../migrations/20261109_sic_conversations.sql), [event-document index](../../migrations/20261109_sic_event_document_pages.sql), and [feedback](../../migrations/20261109_sic_feedback.sql) migrations in order. This expansion adds no migrations and uses the existing module schemas.
+Build with `npm run build:sic`. Set `SIC_ENABLED=true` and include `school_copilot` in `SCHOOLIMS_ENABLED_MODULES` for the backend. The release migration runner applies the [conversations](../../migrations/20261109_sic_conversations.sql), [event-document index](../../migrations/20261109_sic_event_document_pages.sql), [feedback](../../migrations/20261109_sic_feedback.sql) and [language usage](../../migrations/20261211_sic_language_usage.sql) migrations. Give the pilot school an active `school_copilot` feature override and enable its `sic_telugu_voice_enabled` setting.
 
 
 ## 11 November completed slices

@@ -8,11 +8,12 @@ const conversationSchema = z.strictObject({
   updated_at: z.string(),
   expires_at: z.string(),
   state: conversationState.nullable(),
+  last_message_id: identifier.nullable(),
 });
 const fields = `id,
   to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS updated_at,
   to_char(expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS expires_at,
-  state`;
+  state, last_message_id`;
 type Conversation = z.infer<typeof conversationSchema>;
 
 export async function createConversation(db: Database, actor: Actor): Promise<Conversation | null> {

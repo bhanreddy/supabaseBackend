@@ -5,11 +5,20 @@ type Operation = {
   module: 'library' | 'accounts' | 'attendance' | 'fees' | 'attendance_and_fees' | 'dashboard' | 'transport' | 'admissions' | 'staff' | 'exams' | 'administration' | 'documents' | 'students' | 'timetable' | 'academics' | 'notifications';
   permissions: readonly string[];
   anyPermission?: boolean;
-  method: 'classDefaulters' | 'enquiriesSummary' | 'pendingStaffLeave' | 'pendingComplaints' | 'attentionItems' | 'compareEnrollments' | 'overdueLibraryLoans' | 'tallies' | 'absentList' | 'feeCollection' | 'schoolFeeDues' | 'moduleSummary' | 'eventDocumentSearch' | 'studentProfile' | 'timetable' | 'attendanceWarnings' | 'examPerformance' | 'applicationGrowth' | 'teacherWorkload' | 'attendanceTrend' | 'feeTrend' | 'studentAttendance' | 'classBreakdown' | 'dailyTrend' | 'feePaymentMethods' | 'unmarkedClasses' | 'staffOnLeave' | 'admissionStages' | 'routeCapacity' | 'approvalsBreakdown' | 'parentMeetingBrief' | 'morningBriefing' | 'examSchedule' | 'morningTripExceptions' | 'repeatedAbsences' | 'compareExamSections' | 'managementReport' | 'approvedExpenses' | 'plansBehind' | 'uncoveredPeriods';
+  method: 'extendedReport' | 'classDefaulters' | 'enquiriesSummary' | 'pendingStaffLeave' | 'pendingComplaints' | 'attentionItems' | 'compareEnrollments' | 'overdueLibraryLoans' | 'tallies' | 'absentList' | 'feeCollection' | 'schoolFeeDues' | 'moduleSummary' | 'eventDocumentSearch' | 'studentProfile' | 'timetable' | 'attendanceWarnings' | 'examPerformance' | 'applicationGrowth' | 'teacherWorkload' | 'attendanceTrend' | 'feeTrend' | 'studentAttendance' | 'classBreakdown' | 'dailyTrend' | 'feePaymentMethods' | 'unmarkedClasses' | 'staffOnLeave' | 'admissionStages' | 'routeCapacity' | 'approvalsBreakdown' | 'parentMeetingBrief' | 'morningBriefing' | 'examSchedule' | 'morningTripExceptions' | 'repeatedAbsences' | 'compareExamSections' | 'managementReport' | 'approvedExpenses' | 'plansBehind' | 'uncoveredPeriods';
   maxResults: number;
   calculation: string;
 };
 export const operations = {
+  'notices.status': { module: 'administration', permissions: ["notices.view"], method: 'extendedReport', maxResults: 20, calculation: 'visible_notices_status' },
+  'certificates.issued': { module: 'administration', permissions: ["certificates.issue"], method: 'extendedReport', maxResults: 20, calculation: 'issued_certificates_by_type' },
+  'diary.coverage': { module: 'administration', permissions: ["diary.view"], method: 'extendedReport', maxResults: 20, calculation: 'recorded_class_diary_coverage' },
+  'calendar.upcoming': { module: 'administration', permissions: [], method: 'extendedReport', maxResults: 20, calculation: 'published_calendar_events' },
+  'exams.missing_marks': { module: 'exams', permissions: ["exams.manage"], method: 'extendedReport', maxResults: 20, calculation: 'expected_exam_marks_without_entries' },
+  'academics.syllabus_coverage': { module: 'timetable', permissions: ["academics.view"], method: 'extendedReport', maxResults: 20, calculation: 'recorded_syllabus_topic_completion' },
+  'academics.assignment_completion': { module: 'timetable', permissions: ["academics.view"], method: 'extendedReport', maxResults: 20, calculation: 'assigned_students_with_submitted_attempts' },
+  'students.intervention_status': { module: 'students', permissions: ["students.view", "attendance.view"], method: 'extendedReport', maxResults: 20, calculation: 'interventions_by_recorded_status' },
+
   'admissions.document_review': { module: 'admissions', permissions: ['admissions.view', 'admin.manage'], anyPermission: true, method: 'moduleSummary', maxResults: 1, calculation: 'applications_with_uploaded_or_under_review_documents' },
   'fees.class_defaulters': { module: 'fees', permissions: ['fees.view'], method: 'classDefaulters', maxResults: 20, calculation: 'class_wise_outstanding_fees_and_defaulters' },
   'admissions.enquiries_summary': { module: 'admissions', permissions: ['admissions.view', 'admin.manage'], anyPermission: true, method: 'enquiriesSummary', maxResults: 10, calculation: 'admission_enquiries_summary' },

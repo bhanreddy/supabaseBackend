@@ -1,10 +1,6 @@
 import sql from '../db.js';
-
-/**
- * Seeded `student_statuses.id` for code = 'active'.
- * Prefer this constant over magic numbers at call sites.
- */
-export const ACTIVE_STUDENT_STATUS_ID = 1;
+import { ACTIVE_STUDENT_STATUS_ID } from './studentStatus.js';
+export { ACTIVE_STUDENT_STATUS_ID } from './studentStatus.js';
 
 /**
  * SQL fragment: student row is operationally active (not withdrawn / graduated / etc).

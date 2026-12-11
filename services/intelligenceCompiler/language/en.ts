@@ -21,6 +21,15 @@ export const en: LanguagePack = {
     sec: 'section', 'sec.': 'section',
   },
   rules: {
+    'notices.status': ["notice status", "active notices", "expiring notices", "scheduled notices"],
+    'certificates.issued': ["issued certificates", "certificates issued", "certificate activity", "issued certificates $date", "$date issued certificates", "certificates issued $date", "$date certificates issued", "certificate activity $date", "$date certificate activity"],
+    'diary.coverage': ["diary coverage", "which classes posted diary", "class diary coverage", "diary coverage $date", "$date diary coverage", "diary coverage $scope", "$scope diary coverage", "diary coverage $scope $date", "$scope diary coverage $date", "$date $scope diary coverage", "diary coverage $date $scope", "which classes posted diary $date", "$date which classes posted diary", "which classes posted diary $scope", "$scope which classes posted diary", "which classes posted diary $scope $date", "$scope which classes posted diary $date", "$date $scope which classes posted diary", "which classes posted diary $date $scope", "class diary coverage $date", "$date class diary coverage", "class diary coverage $scope", "$scope class diary coverage", "class diary coverage $scope $date", "$scope class diary coverage $date", "$date $scope class diary coverage", "class diary coverage $date $scope"],
+    'calendar.upcoming': ["upcoming school events", "school events coming up", "upcoming calendar events", "upcoming school events $date", "$date upcoming school events", "school events coming up $date", "$date school events coming up", "upcoming calendar events $date", "$date upcoming calendar events"],
+    'exams.missing_marks': ["missing marks for $terms", "missing exam marks $terms", "marks missing for $terms", "missing marks"],
+    'academics.syllabus_coverage': ["syllabus coverage", "syllabus progress", "how much syllabus is complete", "syllabus coverage $scope", "$scope syllabus coverage", "syllabus progress $scope", "$scope syllabus progress", "how much syllabus is complete $scope", "$scope how much syllabus is complete"],
+    'academics.assignment_completion': ["assignment completion", "assignment submissions", "assignment submission coverage", "assignment completion $date", "$date assignment completion", "assignment completion $scope", "$scope assignment completion", "assignment completion $scope $date", "$scope assignment completion $date", "$date $scope assignment completion", "assignment completion $date $scope", "assignment submissions $date", "$date assignment submissions", "assignment submissions $scope", "$scope assignment submissions", "assignment submissions $scope $date", "$scope assignment submissions $date", "$date $scope assignment submissions", "assignment submissions $date $scope", "assignment submission coverage $date", "$date assignment submission coverage", "assignment submission coverage $scope", "$scope assignment submission coverage", "assignment submission coverage $scope $date", "$scope assignment submission coverage $date", "$date $scope assignment submission coverage", "assignment submission coverage $date $scope"],
+    'students.intervention_status': ["student intervention status", "interventions by status", "class interventions", "student intervention status $scope", "$scope student intervention status", "interventions by status $scope", "$scope interventions by status", "class interventions $scope", "$scope class interventions"],
+
     'admissions.document_review': ['applications awaiting document review', 'how many admission applications are awaiting document review'],
     'fees.class_defaulters': ['which classes have the highest outstanding dues', 'class fee defaulters', 'outstanding school fees by class'],
     'admissions.enquiries_summary': ['admission enquiries summary', 'how many admission enquiries are there'],
@@ -91,8 +100,7 @@ export const en: LanguagePack = {
     'fees.collection_summary': [
       'fee collection $date', 'fee collection summary $date', 'how much fees did we collect $date', 'fee collection summary',
       '$date fee collection', '$date fee collection summary', 'total fee collection $date', 'fee collections $date', '$date fee collections',
-      'fees collected $date', 'what did we collect in fees $date', 'how much did we collect in fees $date',
-    ],
+      'fees collected $date', 'what did we collect in fees $date', 'how much did we collect in fees $date', "how much fee money came in $date"],
     'attendance.count_absent': [
       'how many students were absent $date', 'how many students are absent $date',
       'how many students were absent in $scope $date', 'how many students are absent in $scope $date',
@@ -106,8 +114,7 @@ export const en: LanguagePack = {
       '$date count absent', '$date count absent in $scope', '$date count absent students',
       'count absent students $date', 'count of absent students $date',
       '$scope $date absent students count', '$date $scope absent students count',
-      '$date absent count', 'absent count $date', 'how many absent students $date',
-    ],
+      '$date absent count', 'absent count $date', 'how many absent students $date', "how many kids were out $date", "how many kids were out in $scope $date", "how many kids did not come to school $date"],
     'attendance.summary': [
       'attendance summary $date', 'attendance summary for $scope $date', 'attendance for $scope $date',
       'attendance percentage $date', 'attendance percentage for $scope $date', 'attendance summary',
@@ -132,6 +139,7 @@ export const en: LanguagePack = {
     ],
     follow_class: ['only $scope', 'what about $scope', 'and $scope', '$scope', 'for $scope'],
     follow_date: ['what about $date', 'and $date', '$date', 'show $date', 'show for $date'],
+    follow_compare_date: ['compare with $date', 'compare it with $date'],
     follow_compare: ['compare it with $scope', 'compare with $scope'],
   },
   examples: ['How many students were absent yesterday?', 'What about Class 8?', 'Compare it with Class 7.'],

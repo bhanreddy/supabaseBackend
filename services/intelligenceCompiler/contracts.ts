@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { extendedIntents } from './wireSchema.js';
 
 export const version = '1.0' as const;
 export const locales = ['en-IN', 'te-IN', 'hi-IN'] as const;
@@ -29,6 +30,9 @@ export type ParentPeriod = z.infer<typeof parentPeriod>;
 export const calendarPeriod = z.enum(['month', 'quarter']);
 export type CalendarPeriod = z.infer<typeof calendarPeriod>;
 export const canonicalSchema = z.discriminatedUnion('intent', [
+  z.strictObject({ ...base, entity: z.literal('school'), intent: z.enum(extendedIntents),
+    filters: z.tuple([scopeSchema]).or(z.tuple([])), output: z.literal('operations_report'),
+    reference: documentTerms.optional(), reference_id: identifier.optional() }),
   z.strictObject({ ...base, entity: z.literal('school'), intent: z.literal('fees.class_defaulters'), filters: z.tuple([]), output: z.literal('class_fee_defaulters') }),
   z.strictObject({ ...base, entity: z.literal('school'), intent: z.literal('admissions.enquiries_summary'), filters: z.tuple([]), output: z.literal('admission_enquiries') }),
   z.strictObject({ ...base, entity: z.literal('staff'), intent: z.literal('staff.pending_leave'), filters: z.tuple([]), output: z.literal('staff_pending_leave'), limit: z.literal(25) }),
@@ -106,7 +110,7 @@ export const canonicalSchema = z.discriminatedUnion('intent', [
   z.strictObject({ ...moduleSummary, intent: z.literal('staff.attendance_summary') }),
   z.strictObject({ ...moduleSummary, intent: z.literal('exams.publication_summary') }),
   z.strictObject({ ...moduleSummary, intent: z.literal('administration.pending_approvals') }),
-  z.strictObject({ ...base, entity: z.literal('fee_transaction'), intent: z.literal('fees.collection_summary'), filters: z.tuple([]), output: z.literal('financial_summary') }),
+  z.strictObject({ ...base, entity: z.literal('fee_transaction'), intent: z.literal('fees.collection_summary'), filters: z.tuple([]), comparison_range: rangeSchema.optional(), output: z.literal('financial_summary') }),
   z.strictObject({ ...base, intent: z.literal('fees.overdue_school_fees'), minimum_due: z.string().regex(/^(?:0|[1-9]\d{0,8})\.\d{2}$/).optional(), filters: z.tuple([scopeSchema]).or(z.tuple([])), output: z.literal('school_fee_dues'), limit: z.literal(50) }),
   z.strictObject({ ...base, intent: z.literal('attendance.absent_with_overdue_school_fees'), filters: z.tuple([scopeSchema]).or(z.tuple([])), output: z.literal('school_fee_dues'), limit: z.literal(50) }),
   z.strictObject({ ...base, intent: z.literal('attendance.count_absent'), filters: z.tuple([scopeSchema]).or(z.tuple([])), output: z.literal('kpi') }),
@@ -114,6 +118,13 @@ export const canonicalSchema = z.discriminatedUnion('intent', [
   z.strictObject({ ...base, intent: z.literal('attendance.list_absent'), filters: z.tuple([scopeSchema]).or(z.tuple([])), output: z.literal('table'), limit: z.literal(50) }),
   z.strictObject({ ...base, intent: z.literal('attendance.compare_classes'), filters: z.tuple([scopeSchema, scopeSchema]), metric: z.enum(['absent', 'attendance_percentage']), output: z.literal('comparison') }),
 ]).superRefine((ir, ctx) => {
+  if (ir.output === 'operations_report') {
+    const scoped = ['diary.coverage', 'academics.syllabus_coverage', 'academics.assignment_completion', 'students.intervention_status'];
+    if ((!scoped.includes(ir.intent) && ir.filters.length)
+      || (ir.intent === 'exams.missing_marks' ? Number(!!ir.reference) + Number(!!ir.reference_id) !== 1 : ir.reference || ir.reference_id)) {
+      ctx.addIssue({ code: 'custom', message: 'Report filter or reference is unsupported' });
+    }
+  }
   if (ir.intent === 'academics.teacher_workload' && Date.parse(ir.time_range.to) - Date.parse(ir.time_range.from) >= 7 * 86400000) {
     ctx.addIssue({ code: 'custom', message: 'Workload requires at most seven calendar dates' });
   }
@@ -140,14 +151,14 @@ export type Intent = CanonicalQuery['intent'];
 
 // Only structural slots from an authorized report may survive a clarification.
 export const pendingSchema = z.strictObject({
-  awaiting: z.enum(['date_required', 'section_required', 'amount_required']),
-  intent: z.enum(['attendance.summary', 'attendance.count_absent', 'attendance.list_absent', 'fees.collection_summary', 'fees.overdue_school_fees', 'academics.timetable', 'exams.section_performance']),
+  awaiting: z.enum(['date_required', 'section_required', 'amount_required', 'exam_required']),
+  intent: z.enum(['exams.missing_marks', 'attendance.summary', 'attendance.count_absent', 'attendance.list_absent', 'fees.collection_summary', 'fees.overdue_school_fees', 'academics.timetable', 'exams.section_performance']),
   locale: localeSchema, filters: z.array(scopeSchema).max(1), time_range: rangeSchema.optional(),
 });
 export type PendingQuestion = z.infer<typeof pendingSchema>;
 export const conversationState = z.union([canonicalSchema, pendingSchema]);
 
-export const clarificationSchema = z.enum(['unsupported', 'ambiguous', 'context_required', 'date_required', 'invalid_date', 'unknown_scope', 'section_required', 'student_not_found', 'rule_unavailable', 'exam_not_found', 'student_ambiguous', 'academic_period_unavailable', 'route_not_found', 'exam_needs_scope', 'fee_needs_ledger', 'amount_required', 'staff_needs_status']);
+export const clarificationSchema = z.enum(['unsupported', 'ambiguous', 'context_required', 'date_required', 'invalid_date', 'unknown_scope', 'section_required', 'student_not_found', 'rule_unavailable', 'exam_not_found', 'student_ambiguous', 'academic_period_unavailable', 'route_not_found', 'exam_needs_scope', 'fee_needs_ledger', 'amount_required', 'staff_needs_status', 'exam_required', 'exam_ambiguous']);
 export type Clarification = z.infer<typeof clarificationSchema>;
 export const requestSchema = z.strictObject({
   text: z.string().trim().min(1).max(300),

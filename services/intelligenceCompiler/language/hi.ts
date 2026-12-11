@@ -26,6 +26,15 @@ export const hi: LanguagePack = {
     'दिखाइए': 'दिखाओ', 'दिखाएं': 'दिखाओ', 'बताएं': 'बताइए', 'बताओ': 'बताइए',
   },
   rules: {
+    'notices.status': ["सूचना स्थिति", "notice status"],
+    'certificates.issued': ["जारी प्रमाणपत्र", "certificates issued", "जारी प्रमाणपत्र $date", "$date जारी प्रमाणपत्र", "certificates issued $date", "$date certificates issued"],
+    'diary.coverage': ["कक्षा डायरी कवरेज", "diary coverage", "डायरी कवरेज", "कक्षा डायरी कवरेज $date", "$date कक्षा डायरी कवरेज", "कक्षा डायरी कवरेज $scope", "$scope कक्षा डायरी कवरेज", "कक्षा डायरी कवरेज $scope $date", "$scope कक्षा डायरी कवरेज $date", "$date $scope कक्षा डायरी कवरेज", "कक्षा डायरी कवरेज $date $scope", "diary coverage $date", "$date diary coverage", "diary coverage $scope", "$scope diary coverage", "diary coverage $scope $date", "$scope diary coverage $date", "$date $scope diary coverage", "diary coverage $date $scope", "डायरी कवरेज $date", "$date डायरी कवरेज", "डायरी कवरेज $scope", "$scope डायरी कवरेज", "डायरी कवरेज $scope $date", "$scope डायरी कवरेज $date", "$date $scope डायरी कवरेज", "डायरी कवरेज $date $scope"],
+    'calendar.upcoming': ["आगामी स्कूल कार्यक्रम", "upcoming school events", "आगामी स्कूल कार्यक्रम $date", "$date आगामी स्कूल कार्यक्रम", "upcoming school events $date", "$date upcoming school events"],
+    'exams.missing_marks': ["गुम अंक $terms", "missing marks for $terms", "गुम अंक"],
+    'academics.syllabus_coverage': ["पाठ्यक्रम कवरेज", "syllabus coverage", "पाठ्यक्रम कवरेज $scope", "$scope पाठ्यक्रम कवरेज", "syllabus coverage $scope", "$scope syllabus coverage"],
+    'academics.assignment_completion': ["असाइनमेंट पूर्णता", "assignment completion", "असाइनमेंट पूर्णता $date", "$date असाइनमेंट पूर्णता", "असाइनमेंट पूर्णता $scope", "$scope असाइनमेंट पूर्णता", "असाइनमेंट पूर्णता $scope $date", "$scope असाइनमेंट पूर्णता $date", "$date $scope असाइनमेंट पूर्णता", "असाइनमेंट पूर्णता $date $scope", "assignment completion $date", "$date assignment completion", "assignment completion $scope", "$scope assignment completion", "assignment completion $scope $date", "$scope assignment completion $date", "$date $scope assignment completion", "assignment completion $date $scope"],
+    'students.intervention_status': ["विद्यार्थी हस्तक्षेप स्थिति", "intervention status", "विद्यार्थी हस्तक्षेप स्थिति $scope", "$scope विद्यार्थी हस्तक्षेप स्थिति", "intervention status $scope", "$scope intervention status"],
+
     'fees.class_defaulters': ['कक्षा शुल्क बकाया'],
     'admissions.enquiries_summary': ['प्रवेश पूछताछ सारांश'],
     'staff.pending_leave': ['लंबित कर्मचारी छुट्टी'],
@@ -96,8 +105,7 @@ export const hi: LanguagePack = {
     'fees.collection_summary': [
       '$date फीस संग्रह का सारांश', '$date कितनी फीस जमा हुई', 'फीस संग्रह का सारांश',
       '$date फीस संग्रह', '$date कुल फीस संग्रह',
-      '$date फीस कलेक्शन कितना हुआ', '$date कितनी फीस जमा हुई',
-    ],
+      '$date फीस कलेक्शन कितना हुआ', '$date कितनी फीस जमा हुई', "$date फीस कितनी आई", "$date fee collection kitna tha"],
     'attendance.count_absent': [
       '$date कितने विद्यार्थी अनुपस्थित थे', '$date कितने विद्यार्थी अनुपस्थित हैं',
       '$date $scope में कितने विद्यार्थी अनुपस्थित थे', '$date $scope में कितने विद्यार्थी अनुपस्थित हैं',
@@ -105,8 +113,7 @@ export const hi: LanguagePack = {
       '$date अनुपस्थित विद्यार्थियों की गिनती', '$date अनुपस्थित संख्या',
       '$date $scope में अनुपस्थित संख्या',
       '$date absent count कितना है',
-      '$date कितने विद्यार्थी अनुपस्थित हैं बताइए',
-    ],
+      '$date कितने विद्यार्थी अनुपस्थित हैं बताइए', "$date $scope में कितने बच्चे नहीं आए", "$date कितने बच्चे नहीं आए", "$date $scope mein kitne bacche nahi aaye"],
     'attendance.summary': [
       '$date की उपस्थिति का सारांश', 'उपस्थिति का सारांश', '$date $scope की उपस्थिति का सारांश', '$scope की $date attendance दिखाओ',
       '$date $scope की उपस्थिति बताइए', '$date $scope की उपस्थिति दिखाओ',
@@ -128,6 +135,7 @@ export const hi: LanguagePack = {
     ],
     follow_class: ['$scope का क्या', '$scope', 'सिर्फ $scope', 'केवल $scope'],
     follow_date: ['$date का क्या', '$date', '$date का दिखाओ', '$date की दिखाओ', '$date दिखाइए', '$date का बताइए'],
+    follow_compare_date: ['$date से तुलना करें', 'compare with $date'],
     follow_compare: ['$scope से तुलना करें'],
   },
   examples: ['बीते कल कितने विद्यार्थी अनुपस्थित थे?', 'कक्षा 8 का क्या?', 'कक्षा 7 से तुलना करें।'],

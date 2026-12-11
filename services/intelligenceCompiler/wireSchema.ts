@@ -3,7 +3,10 @@ import { z } from 'zod';
 
 export const localeSchema = z.enum(['en-IN', 'te-IN', 'hi-IN']);
 export type Locale = z.infer<typeof localeSchema>;
+export const extendedIntents = ['notices.status', 'certificates.issued', 'diary.coverage', 'calendar.upcoming', 'exams.missing_marks', 'academics.syllabus_coverage', 'academics.assignment_completion', 'students.intervention_status'] as const;
+export const reportsV2 = 'application/vnd.schoolims.copilot-v2+json';
 export const intent = z.enum([
+  ...extendedIntents,
   'admissions.document_review', 'fees.class_defaulters',
   'admissions.enquiries_summary',
   'staff.pending_leave',
@@ -31,7 +34,7 @@ export const conversation = z.object({
   id: z.uuid(), last_intent: intent.nullable(), updated_at: z.iso.datetime(), expires_at: z.iso.datetime(),
 });
 export const capabilities = z.object({
-  version, intents: z.array(intent), reports: z.array(z.object({ intent, includes: z.string(), tables: z.array(z.string()), periods: z.string().optional(), max_results: n.optional(), examples: z.object({ 'en-IN': z.array(z.string()), 'te-IN': z.array(z.string()), 'hi-IN': z.array(z.string()) }).optional() })).optional(),
+  version, android_whisper: z.boolean().optional(), language_assistance: z.boolean().optional(), telugu_voice: z.boolean().optional(), intents: z.array(intent), reports: z.array(z.object({ intent, includes: z.string(), tables: z.array(z.string()), periods: z.string().optional(), max_results: n.optional(), examples: z.object({ 'en-IN': z.array(z.string()), 'te-IN': z.array(z.string()), 'hi-IN': z.array(z.string()) }).optional() })).optional(),
   languages: z.array(z.object({ locale: localeSchema, examples: z.array(z.string()), attendance_followups: z.array(z.string()).optional() })),
 });
 const attendanceCounts = z.object({ records: n, present: n, absent: n, late: n, half_day: n, attendance_percentage: percentage,
@@ -68,6 +71,15 @@ const transportExceptions = z.object({ route_count: n, recorded_route_count: n, 
     last_updated_at: z.iso.datetime().nullable() })).max(20) });
 const message = z.object({ version, message_id: z.uuid(), locale: localeSchema, text: z.string() });
 export const outputFormats = {
+  "notices.status": 'operations_report',
+  "certificates.issued": 'operations_report',
+  "diary.coverage": 'operations_report',
+  "calendar.upcoming": 'operations_report',
+  "exams.missing_marks": 'operations_report',
+  "academics.syllabus_coverage": 'operations_report',
+  "academics.assignment_completion": 'operations_report',
+  "students.intervention_status": 'operations_report',
+
   "admissions.document_review": "module_summary",
   "fees.class_defaulters": "class_fee_defaulters",
   "admissions.enquiries_summary": "admission_enquiries",
@@ -125,6 +137,9 @@ export const replySchema = z.discriminatedUnion('status', [
   message.extend({
     status: z.literal('answer'), intent,
     answer: z.union([
+      z.object({ format: z.literal('operations_report'), data_available: z.boolean(), incomplete: z.boolean(),
+        metrics: z.array(z.object({ key: z.string(), label: z.string(), value: n.nullable() })).max(6),
+        entries: z.array(z.object({ label: z.string(), date: z.iso.date().optional(), detail: z.string().optional(), value: n.optional() })).max(20) }),
       z.object({ format: z.literal('class_fee_defaulters'), currency: z.literal('INR'), as_of: z.iso.date(),
         defaulters_count: n, total_outstanding: money, class_count: n, incomplete: z.boolean(),
         classes: z.array(z.object({ class_name: z.string(), defaulters_count: n, outstanding_amount: money })).max(20) }),
@@ -183,7 +198,7 @@ export const replySchema = z.discriminatedUnion('status', [
       z.object({ format: z.literal('school_fee_dues'), currency: z.literal('INR'), as_of: z.iso.date(), minimum_due: money.optional(),
         total_due: z.string().regex(/^\d+\.\d{2}$/), student_count: n, incomplete: z.boolean(),
         students: z.array(z.object({ name: z.string(), due: z.string().regex(/^\d+\.\d{2}$/) })).max(50) }),
-      feeTotals.extend({ format: z.literal('financial_summary'), currency: z.literal('INR') }),
+      feeTotals.extend({ format: z.literal('financial_summary'), currency: z.literal('INR'), comparison: feePeriod.optional() }),
       z.object({ format: z.literal('kpi'), label: z.string(), absent: n, records: n }),
       z.object({ format: z.enum(['kpi', 'comparison']), rows: z.array(rollup).max(2) }),
       z.object({ format: z.literal('table'), records: n, absent: n, incomplete: z.boolean(),

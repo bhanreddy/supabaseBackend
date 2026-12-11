@@ -1,4 +1,7 @@
 import { getTeacherWorkload } from '../../../dist/intelligenceCompiler/schoolRecords.js';
+import { openAILanguageProvider, prepareLanguageRequest } from '../../../dist/intelligenceCompiler/languageAssistance.js';
+import { sarvamTeluguProvider } from '../../../dist/intelligenceCompiler/teluguVoice.js';
+import { extendedIntents, reportsV2 } from '../../../dist/intelligenceCompiler/wireSchema.js';
 import { capabilities } from '../../../dist/intelligenceCompiler/engine.js';
 import { packs } from '../../../dist/intelligenceCompiler/parser.js';
 import { completedPeriods } from '../../../dist/intelligenceCompiler/periods.js';
@@ -18,14 +21,18 @@ let server;
 let base;
 let queryCount = 0;
 const extraWireSamples = [];
+const paidPrompts = [];
+const voiceCalls = [];
+let voiceUnavailable = false;
 const fixture = name => readFile(new URL(name, import.meta.url), 'utf8');
 before(async () => {
   await db.exec(await fixture('./fixtures.sql'));
-  await db.exec(`INSERT INTO users SELECT fixture_id(n), 11, 'active', NULL FROM generate_series(36, 65) n;
-    INSERT INTO user_roles SELECT fixture_id(n), fixture_id(12), 11, NULL FROM generate_series(36, 65) n;`);
+  await db.exec(`INSERT INTO users SELECT fixture_id(n), 11, 'active', NULL FROM generate_series(36, 75) n;
+    INSERT INTO user_roles SELECT fixture_id(n), fixture_id(12), 11, NULL FROM generate_series(36, 75) n;`);
   await db.exec(await fixture('../../../migrations/20261109_sic_conversations.sql'));
   await db.exec(await fixture('../../../migrations/20261109_sic_event_document_pages.sql'));
   await db.exec(await fixture('../../../migrations/20261109_sic_feedback.sql'));
+  await db.exec(await fixture('../../../migrations/20261211_sic_language_usage.sql'));
   await db.exec(`
     INSERT INTO sic_event_document_pages (school_id, document_id, document_version, page_number, location_kind, body)
     VALUES (11, fixture_id(8111), 2, 3, 'page', 'Emergency procedures for the field trip. పాఠశాల భద్రత। स्कूल सुरक्षा।'),
@@ -49,6 +56,20 @@ before(async () => {
       queryCount++;
       return (await tx.query(text, params)).rows;
     } })),
+  }, {
+    androidWhisper: true,
+    teluguVoiceProvider: async wav => {
+      voiceCalls.push(wav.length);
+      if (voiceUnavailable) throw new Error('provider timeout');
+      return 'ఈరోజు 7B లో ఎంతమంది రాలేదు?';
+    },
+    languageProvider: async (prompt, identifiers) => {
+      paidPrompts.push(prompt);
+      const options = JSON.parse(prompt.match(/Options: (.*)\nQuestion:/u)[1]);
+      const choice = options.find(item => item.report === 'attendance.count_absent')?.number ?? '0';
+      assert.ok(identifiers.includes(choice));
+      return { choice, input: 1_000, output: 100 };
+    },
   }));
   server = app.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -1157,6 +1178,170 @@ test('local HTTP timing sample and verified-actor rate limit', async t => {
 });
 
 
+const v2Headers = { Accept: reportsV2 };
+const v2Ask = (text, user = 2, extra = {}, requestId) => request('/query', {
+  user, method: 'POST', body: { text, ...extra },
+  headers: { ...v2Headers, ...(requestId ? { 'Idempotency-Key': requestId } : {}) },
+});
+const reportMetrics = answer => Object.fromEntries(answer.metrics.map(metric => [metric.key, metric.value]));
+
+test('v2 keeps legacy clients compatible and exposes eight school-scoped reports', async () => {
+  await db.exec(`
+    INSERT INTO users VALUES (fixture_id(76),11,'active',NULL);
+    INSERT INTO user_roles VALUES (fixture_id(76),fixture_id(11),11,NULL);
+    ALTER TABLE academic_years ADD COLUMN code text DEFAULT '2025-2026';
+    CREATE TABLE notices (school_id integer, target_class_id uuid, publish_at timestamptz, expires_at timestamptz);
+    CREATE TABLE issued_certificates (school_id integer, student_id uuid, type text, issued_at timestamptz);
+    CREATE TABLE diary_entries (id uuid PRIMARY KEY, school_id integer, class_section_id uuid, entry_date date, deleted_at timestamptz);
+    CREATE TABLE syllabus_chapters (id uuid PRIMARY KEY, school_id integer, academic_year_id uuid, class_id uuid, subject_id uuid);
+    CREATE TABLE syllabus_topics (id uuid PRIMARY KEY, school_id integer, chapter_id uuid, status text, target_date date);
+    CREATE TABLE curriculum_v1_assessments (id uuid PRIMARY KEY, school_id integer, status text, deleted_at timestamptz);
+    CREATE TABLE assessment_assignments (id uuid PRIMARY KEY, school_id integer, assessment_id uuid, class_id uuid,
+      section_ids text[] NOT NULL DEFAULT '{}', student_ids uuid[] NOT NULL DEFAULT '{}', due_at timestamptz);
+    CREATE TABLE assessment_attempts (school_id integer, assignment_id uuid, student_id uuid, status text, submitted_at timestamptz);
+    INSERT INTO school_settings VALUES (11, 'sic_android_whisper_enabled', 'true');
+    INSERT INTO notices VALUES
+      (11, NULL, now() - interval '1 day', now() + interval '2 days'),
+      (11, NULL, now() + interval '1 day', now() + interval '4 days'),
+      (22, NULL, now() - interval '1 day', now() + interval '1 day'),
+      (11, fixture_id(83), now() - interval '1 day', NULL);
+    INSERT INTO issued_certificates VALUES (11,fixture_id(141),'TC','2025-10-01T07:00:00Z'),
+      (22,fixture_id(141),'BONAFIDE','2025-10-01T07:00:00Z');
+    INSERT INTO classes VALUES (fixture_id(9966),11,'Class 12','12',NULL);
+    INSERT INTO class_sections VALUES (fixture_id(9962),11,fixture_id(9966),fixture_id(101),fixture_id(8401),NULL);
+    INSERT INTO student_enrollments (id,school_id,student_id,class_section_id,academic_year_id,start_date,status)
+      VALUES (fixture_id(9963),11,fixture_id(141),fixture_id(9962),fixture_id(8401),current_date-4,'active');
+    INSERT INTO diary_entries VALUES
+      (fixture_id(9950),11,fixture_id(9962),current_date,NULL),
+      (fixture_id(9964),22,fixture_id(9962),current_date,NULL);
+    INSERT INTO calendar_events (id,school_id,title,event_type,attendance_enabled,timetable_enabled,status,start_date,end_date)
+      VALUES (fixture_id(9965),11,'Special working day','SPECIAL_WORKING_DAY',true,true,'PUBLISHED',current_date,current_date);
+    INSERT INTO calendar_events (id,school_id,title,title_te,event_type,status,start_date,end_date,recurrence_rule)
+      VALUES
+        (fixture_id(9951),11,'School sports','క్రీడలు','SPORTS','PUBLISHED',current_date,current_date,NULL),
+        (fixture_id(9952),11,'Recurring assembly',NULL,'SCHOOL_EVENT','PUBLISHED',current_date,current_date,'{"frequency":"DAILY","count":2}'),
+        (fixture_id(9953),22,'Private assembly',NULL,'SCHOOL_EVENT','PUBLISHED',current_date,current_date,NULL),
+        (fixture_id(9954),11,'Unpublished assembly',NULL,'SCHOOL_EVENT','DRAFT',current_date,current_date,NULL);
+    INSERT INTO syllabus_chapters VALUES (fixture_id(9955),11,fixture_id(8401),fixture_id(81),fixture_id(8202));
+    INSERT INTO syllabus_topics VALUES (fixture_id(9956),11,fixture_id(9955),'COMPLETED',current_date-1),
+      (fixture_id(9957),11,fixture_id(9955),'IN_PROGRESS',current_date-1),
+      (fixture_id(9958),22,fixture_id(9955),'COMPLETED',current_date-1);
+    INSERT INTO curriculum_v1_assessments VALUES (fixture_id(9959),11,'published',NULL);
+    INSERT INTO assessment_assignments VALUES
+      (fixture_id(9960),11,fixture_id(9959),fixture_id(81),'{}',ARRAY[fixture_id(141),fixture_id(142)],'2025-10-01T07:00:00Z'),
+      (fixture_id(9961),22,fixture_id(9959),fixture_id(81),'{}',ARRAY[fixture_id(141)],'2025-10-01T07:00:00Z');
+    INSERT INTO assessment_attempts VALUES
+      (11,fixture_id(9960),fixture_id(141),'submitted','2025-10-01T06:00:00Z'),
+      (11,fixture_id(9960),fixture_id(141),'graded','2025-10-01T06:10:00Z'),
+      (22,fixture_id(9960),fixture_id(142),'graded','2025-10-01T06:10:00Z');
+  `);
+  const old = await request('/capabilities', { user: 66 });
+  assert.equal(old.body.data.intents.length, 51);
+  assert.equal(old.body.data.android_whisper, undefined);
+  assert.equal((await ask('notice status', 66)).body.data.code, 'unsupported');
+  const current = await request('/capabilities', { user: 66, headers: v2Headers });
+  assert.equal(current.http, 200);
+  assert.equal(current.body.data.intents.length, 59);
+  assert.equal(current.body.data.android_whisper, true);
+  assert.equal(current.body.data.language_assistance, false);
+  assert.ok(extendedIntents.every(intent => current.body.data.intents.includes(intent)));
+  const restricted = await request('/capabilities', { user: 76, headers: v2Headers });
+  assert.ok(!restricted.body.data.intents.includes('certificates.issued'));
+  assert.equal((await v2Ask('issued certificates 2025-10-01', 76)).http, 403);
+
+  const cases = [
+    ['notice status', 'notices.status', { active: 1, expiring: 1, scheduled: 1 }],
+    ['issued certificates 2025-10-01', 'certificates.issued', { issued: 1, tc: 1, bonafide: 0 }],
+    ['diary coverage', 'diary.coverage', { covered: 1, uncovered: 1 }],
+    ['diary coverage class 12 section A', 'diary.coverage', { covered: 1, uncovered: 0 }],
+    ['upcoming school events', 'calendar.upcoming', { events: 4 }],
+    ['missing marks for Term One', 'exams.missing_marks', undefined],
+    ['syllabus coverage', 'academics.syllabus_coverage', { topics: 2, completed: 1, overdue: 1 }],
+    ['assignment completion 2025-10-01', 'academics.assignment_completion', { assigned: 2, submitted: 1, pending: 1 }],
+    ['student intervention status', 'students.intervention_status', undefined],
+  ];
+  for (const [question, intent, counts] of cases) {
+    const result = await v2Ask(question, 66, { school_id: 22 });
+    assert.equal(result.http, 200, JSON.stringify(result.body));
+    const answer = result.body.data;
+    assert.equal(answer.intent, intent, JSON.stringify(answer));
+    if (counts) assert.deepEqual(reportMetrics(answer.answer), counts);
+    extraWireSamples.push({ question, data: answer });
+  }
+  for (const [question, locale] of [['ప్రకటనల స్థితి', 'te-IN'], ['सूचना स्थिति', 'hi-IN'], ['class 8 సిలబస్ పురోగతి', 'te-IN']]) {
+    const result = await v2Ask(question, 66, { locale });
+    assert.equal(result.body.data.status, 'answer', JSON.stringify(result.body));
+    assert.equal(result.body.data.locale, locale);
+    extraWireSamples.push({ question, data: result.body.data });
+  }
+  const started = await request('/conversations', { user: 66, method: 'POST', body: {}, headers: v2Headers });
+  const conversation_id = started.body.data.id;
+  assert.equal((await v2Ask('missing marks', 66, { conversation_id })).body.data.code, 'exam_required');
+  assert.equal((await v2Ask('Term One', 66, { conversation_id })).body.data.intent, 'exams.missing_marks');
+  assert.equal((await request(`/conversations/${conversation_id}`, { user: 66 })).body.data.last_intent, null);
+  assert.equal((await v2Ask('fee collection 2025-10-01', 66, { conversation_id })).body.data.answer.total_collected, '160.70');
+  const compared = await v2Ask('compare with 2025-10-02', 66, { conversation_id });
+  assert.equal(compared.body.data.answer.comparison.total_collected, '30.00');
+  assert.equal(compared.body.data.answer.comparison.from, '2025-10-02');
+});
+
+test('Luna gets a masked Telugu question and a ranked list of authorized reports', async () => {
+  const today = '2026-12-11';
+  const question = 'ఈరోజు 7B లో బడికి ఎన్ని పిల్లలు రాలేదు చెప్పగలరా?';
+  const access = { roles: ['principal'], permissions: ['attendance.view'] };
+  const prepared = prepareLanguageRequest(question, today, 'te-IN', access);
+  assert.ok(prepared);
+  assert.match(prepared.maskedText, /\[date\] \[class\]/u);
+  assert.doesNotMatch(prepared.maskedText, /7b|ఈరోజు/iu);
+  assert.equal(prepared.candidates[0].intent, 'attendance.count_absent');
+  assert.deepEqual(prepared.candidates[0].filters, [{ grade: 7, section: 'B' }]);
+  assert.ok(prepared.candidates.every(candidate => !candidate.intent.includes('fees')));
+  assert.equal(prepareLanguageRequest('ఈరోజు 7B లేదా 7D లో బడికి ఎన్ని పిల్లలు రాలేదు?', today, 'te-IN', access), null);
+  assert.equal(prepareLanguageRequest(question, today, 'te-IN', { roles: ['admin'], permissions: [] }).candidates[0].intent, 'attendance.count_absent');
+
+  const provider = openAILanguageProvider('test-only-key', async (url, request) => {
+    assert.equal(url, 'https://api.openai.com/v1/responses');
+    const body = JSON.parse(request.body);
+    assert.equal(body.model, 'gpt-6-luna');
+    assert.equal(body.store, false);
+    assert.deepEqual(body.reasoning, { effort: 'none' });
+    assert.equal(body.text.format.strict, true);
+    assert.deepEqual(body.text.format.schema.properties.choice.enum, ['0', '1']);
+    assert.equal(body.input, prepared.maskedText);
+    return Response.json({ status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: '{"choice":"1"}' }] }],
+      usage: { input_tokens: 100, output_tokens: 10 } });
+  });
+  assert.deepEqual(await provider(prepared.maskedText, ['0', '1']), { choice: '1', input: 100, output: 10 });
+});
+
+test('cloud interpretation masks question text and spends once under a concurrent monthly cap', async () => {
+  const question = 'How many kids did not turn up in class 8 yesterday, Rajesh?';
+  const prepared = prepareLanguageRequest(question, '2026-12-11', 'en-IN', { roles: ['admin'], permissions: [] });
+  assert.ok(prepared);
+  assert.doesNotMatch(prepared.maskedText, /rajesh|8|yesterday/i);
+  assert.ok(prepared.candidates.some(candidate => candidate.intent === 'attendance.count_absent' && candidate.filters[0]?.grade === 8));
+  assert.equal(prepareLanguageRequest('Attendance for phone 9988776655', '2026-12-11', 'en-IN', { roles: ['admin'], permissions: [] }), null);
+  await db.exec(`
+    INSERT INTO school_settings VALUES (11, 'sic_language_assistance_enabled', 'true');
+    INSERT INTO sic_language_usage (owner_id, request_id, month_start, micro_rupees, settled)
+      VALUES (fixture_id(64),fixture_id(9970), date_trunc('month',timezone('Asia/Kolkata',now()))::date,7960000,true);
+  `);
+  const start = await request('/conversations', { user: 64, method: 'POST', body: {}, headers: v2Headers });
+  const conversation_id = start.body.data.id;
+  const requests = await Promise.all([
+    v2Ask(question, 64, { conversation_id }, uuid(9971)),
+    v2Ask(question, 64, { conversation_id }, uuid(9972)),
+    v2Ask(question, 64, { conversation_id }, uuid(9971)),
+  ]);
+  assert.equal(paidPrompts.length, 1);
+  assert.doesNotMatch(paidPrompts[0], /rajesh/i);
+  assert.ok(requests.some(response => response.body.data?.intent === 'attendance.count_absent'), JSON.stringify(requests.map(response => response.body)));
+  assert.ok(requests.some(response => response.body.data?.code === 'unsupported'));
+  const [usage] = (await db.query('SELECT sum(micro_rupees)::int AS total FROM sic_language_usage WHERE owner_id = $1', [uuid(64)])).rows;
+  assert.equal(usage.total, 7_975_000);
+  await db.exec("DELETE FROM school_settings WHERE school_id = 11 AND key = 'sic_language_assistance_enabled'");
+});
+
 test('every operation returns a validated HTTP reply in three languages and exports optional Expo fixtures', async () => {
   const catalog = capabilities({ roles: ['admin'], permissions: [], today: '2026-11-11' });
   const replies = [];
@@ -1189,4 +1374,86 @@ test('every operation returns a validated HTTP reply in three languages and expo
   }
   assert.equal(byIntent.size, catalog.intents.length);
   if (process.env.SIC_COPILOT_WIRE_FIXTURES) await writeFile(process.env.SIC_COPILOT_WIRE_FIXTURES, JSON.stringify([...replies, ...extraWireSamples]));
+});
+
+function pcmWav(seconds = 10) {
+  const pcm = Buffer.alloc(44 + 32000 * seconds);
+  pcm.write('RIFF'); pcm.writeUInt32LE(pcm.length - 8, 4);
+  pcm.write('WAVEfmt ', 8); pcm.writeUInt32LE(16, 16);
+  pcm.writeUInt16LE(1, 20); pcm.writeUInt16LE(1, 22); pcm.writeUInt32LE(16000, 24);
+  pcm.writeUInt32LE(32000, 28); pcm.writeUInt16LE(2, 32); pcm.writeUInt16LE(16, 34);
+  pcm.write('data', 36); pcm.writeUInt32LE(pcm.length - 44, 40);
+  return pcm;
+}
+
+test('Telugu provider uses Saaras v4 with a fixed language, code-mix and static vocabulary', async () => {
+  const provider = sarvamTeluguProvider('fixture-key', async (url, options) => {
+    assert.equal(url, 'https://api.sarvam.ai/speech-to-text');
+    assert.equal(options.headers['api-subscription-key'], 'fixture-key');
+    assert.equal(options.body.get('model'), 'saaras:v4');
+    assert.equal(options.body.get('language_code'), 'te-IN');
+    assert.equal(options.body.get('mode'), 'codemix');
+    assert.ok(JSON.parse(options.body.get('keyterms')).includes('fee collection'));
+    assert.equal(options.body.get('file').size, pcmWav().length);
+    return Response.json({ transcript: 'పోయిన నెల fee collection ఎంత?' });
+  });
+  assert.equal(await provider(pcmWav(), new AbortController().signal), 'పోయిన నెల fee collection ఎంత?');
+});
+
+test('Telugu voice checks tenant access, WAV structure, shared spend, duplicates and timeouts', async () => {
+  async function transcribe(user, requestId, wav = pcmWav(), fields = {}) {
+    const audio = new FormData();
+    audio.set('audio', new Blob([wav], { type: 'audio/wav' }), 'voice.wav');
+    for (const [key, value] of Object.entries(fields)) audio.set(key, value);
+    const response = await fetch(`${base}/voice/transcribe`, {
+      method: 'POST', body: audio, headers: { ...v2Headers, 'X-Test-User': String(user), 'Idempotency-Key': uuid(requestId) },
+    });
+    return { status: response.status, body: await response.json() };
+  }
+  const adminVoiceUser = 70;
+  const principalVoiceUser = 7;
+  const otherSchoolVoiceUser = 15;
+  assert.equal((await transcribe(adminVoiceUser, 9900)).status, 403);
+  await db.exec("INSERT INTO school_settings VALUES (11, 'sic_telugu_voice_enabled', 'true'), (11, 'sic_language_assistance_enabled', 'true')");
+  try {
+    const caps = await request('/capabilities', { user: principalVoiceUser, headers: v2Headers });
+    assert.equal(caps.body.data.telugu_voice, true);
+    assert.equal((await request('/capabilities', { user: otherSchoolVoiceUser, headers: v2Headers })).body.data.telugu_voice, false);
+    for (const [user, status] of [[0, 401], [otherSchoolVoiceUser, 403], [4, 403]]) {
+      assert.equal((await transcribe(user, 9900)).status, status);
+    }
+    const overDuration = pcmWav(16);
+    const malformed = pcmWav();
+    malformed.writeUInt32LE(8000, 24);
+    assert.equal((await transcribe(adminVoiceUser, 9900, overDuration)).status, 400);
+    assert.equal((await transcribe(adminVoiceUser, 9900, malformed)).status, 400);
+    assert.equal((await transcribe(adminVoiceUser, 9900, pcmWav(), { school_id: '22' })).status, 400);
+    assert.equal(voiceCalls.length, 0);
+
+    const principal = await transcribe(principalVoiceUser, 9900);
+    assert.equal(principal.status, 200);
+    assert.equal(principal.body.school_id, 11);
+    assert.deepEqual(principal.body.data, { transcript: 'ఈరోజు 7B లో ఎంతమంది రాలేదు?', locale: 'te-IN' });
+    const duplicates = await Promise.all([transcribe(adminVoiceUser, 9900), transcribe(adminVoiceUser, 9900)]);
+    assert.deepEqual(duplicates.map(result => result.status).sort(), [200, 409]);
+    assert.equal(duplicates.find(result => result.status === 409).body.code, 'VOICE_DUPLICATE');
+
+    await db.exec(`INSERT INTO sic_language_usage (owner_id, request_id, month_start, micro_rupees, settled)
+      VALUES (fixture_id(63), fixture_id(9901), date_trunc('month', timezone('Asia/Kolkata', now()))::date, 7900000, true)`);
+    const capped = await Promise.all([transcribe(63, 9902), transcribe(63, 9903)]);
+    assert.deepEqual(capped.map(result => result.status).sort(), [200, 409]);
+    assert.equal(capped.find(result => result.status === 409).body.code, 'VOICE_BUDGET_EXHAUSTED');
+    const conversation = await request('/conversations', { user: 63, method: 'POST', body: {}, headers: v2Headers });
+    const attempts = paidPrompts.length;
+    await v2Ask('How many kids did not turn up in class 8 yesterday?', 63, { conversation_id: conversation.body.data.id }, uuid(9904));
+    assert.equal(paidPrompts.length, attempts, 'Sarvam charges also reduce the language model budget');
+
+    voiceUnavailable = true;
+    assert.equal((await transcribe(adminVoiceUser, 9905)).status, 503);
+    assert.equal((await transcribe(adminVoiceUser, 9905)).body.code, 'VOICE_DUPLICATE');
+    assert.equal(voiceCalls.length, 4);
+  } finally {
+    voiceUnavailable = false;
+    await db.exec("DELETE FROM school_settings WHERE key IN ('sic_telugu_voice_enabled', 'sic_language_assistance_enabled')");
+  }
 });

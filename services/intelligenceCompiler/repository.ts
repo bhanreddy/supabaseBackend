@@ -18,6 +18,9 @@ const membershipSchema = z.object({
   permissions: z.array(z.string()),
   today: day,
   academic_planner_enabled: z.boolean(),
+  language_assistance_enabled: z.boolean(),
+  android_whisper_enabled: z.boolean(),
+  telugu_voice_enabled: z.boolean(),
 });
 
 export async function getMembership(db: Database, actor: Actor) {
@@ -36,7 +39,13 @@ export async function getMembership(db: Database, actor: Actor) {
              (SELECT lower(value) NOT IN ('false', '0', 'off') FROM school_settings WHERE school_id = u.school_id
                AND key = 'academic_planner_enabled' LIMIT 1),
              true
-           ) AS academic_planner_enabled
+           ) AS academic_planner_enabled,
+           COALESCE((SELECT lower(value) IN ('true', '1', 'on') FROM school_settings
+             WHERE school_id = u.school_id AND key = 'sic_language_assistance_enabled' LIMIT 1), false) AS language_assistance_enabled,
+           COALESCE((SELECT lower(value) IN ('true', '1', 'on') FROM school_settings
+             WHERE school_id = u.school_id AND key = 'sic_android_whisper_enabled' LIMIT 1), false) AS android_whisper_enabled,
+           COALESCE((SELECT lower(value) IN ('true', '1', 'on') FROM school_settings
+             WHERE school_id = u.school_id AND key = 'sic_telugu_voice_enabled' LIMIT 1), false) AS telugu_voice_enabled
     FROM users u
     JOIN user_roles ur ON ur.user_id = u.id AND ur.school_id = u.school_id AND ur.deleted_at IS NULL
     JOIN roles r ON r.id = ur.role_id AND r.school_id = u.school_id AND r.deleted_at IS NULL

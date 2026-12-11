@@ -42,7 +42,7 @@ export function releaseModuleForRequest(req) {
     || (path === '/api/v1/paperforge/generate' && req.body?.blueprint?.source === 'question_bank')) return 'paperforge_banks';
   if (/^\/api\/v1\/media(?:\/|$)/.test(path)) return 'secure_media';
   if (/^\/api\/v1\/fluency(?:\/|$)/.test(path)) return 'fluency_improver';
-  if (/^\/api\/v1\/intelligence\/(capabilities|query|conversations|feedback)(?:\/|$)/.test(path)) return 'school_copilot';
+  if (/^\/api\/v1\/intelligence\/(capabilities|query|conversations|feedback|voice\/transcribe)(?:\/|$)/.test(path)) return 'school_copilot';
   if (!path.startsWith('/api/v1/')) return null;
   const apiPath = path.slice('/api/v1'.length);
   if (isCurriculumV1Path(apiPath)

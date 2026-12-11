@@ -1,6 +1,15 @@
 import type { Intent } from './contracts.js';
 
 export const reportDetails: Record<Intent, { includes: string; tables: readonly string[] }> = {
+  'notices.status': { includes: "Counts visible active notices, including those expiring within seven days. Scheduled notices require manage access.", tables: ["notices", "classes"] },
+  'certificates.issued': { includes: "Counts issued transfer and bonafide certificates in the selected period.", tables: ["issued_certificates", "students"] },
+  'diary.coverage': { includes: "Counts active class sections with and without diary entries by retained working date.", tables: ["diary_entries", "class_sections", "student_enrollments"] },
+  'calendar.upcoming': { includes: "Lists published events and recurring occurrences visible to the caller within the selected window.", tables: ["calendar_events", "calendar_event_targets"] },
+  'exams.missing_marks': { includes: "Counts expected marks, submitted marks and missing entries for an explicitly named exam.", tables: ["exams", "exam_subjects", "marks", "student_enrollments"] },
+  'academics.syllabus_coverage': { includes: "Counts configured, completed and overdue syllabus topics in the current academic year.", tables: ["syllabus_chapters", "syllabus_topics", "academic_years"] },
+  'academics.assignment_completion': { includes: "Counts distinct assigned students with a submitted assessment attempt and the eligible recipients.", tables: ["assessment_assignments", "assessment_attempts", "curriculum_v1_assessments", "student_enrollments"] },
+  'students.intervention_status': { includes: "Counts interventions by recorded status for active students, optionally filtered by class or section.", tables: ["student_interventions", "student_enrollments", "students"] },
+
   'admissions.document_review': { includes: 'Distinct applications with at least one UPLOADED or UNDER_REVIEW document, across academic years. Excludes missing documents.', tables: ['admission_applications', 'admission_documents'] },
   'fees.class_defaulters': { includes: 'Class-wise outstanding fee totals and student defaulter counts as of today.', tables: ['student_fees', 'fee_structures', 'schools', 'students', 'student_enrollments', 'classes'] },
   'admissions.enquiries_summary': { includes: 'Current admission enquiries by stage with new and converted counts.', tables: ['admission_enquiries'] },
@@ -76,6 +85,11 @@ export const reportDetails: Record<Intent, { includes: string; tables: readonly 
 };
 
 export function reportPeriod(intent: Intent): string {
+  if (intent === 'calendar.upcoming') return 'Next seven days by default, up to 31 upcoming dates';
+  if (intent === 'diary.coverage') return 'Working dates within the last 15 calendar dates';
+  if (intent === 'certificates.issued' || intent === 'academics.assignment_completion') return 'This month by default, up to 31 calendar dates';
+  if (intent === 'exams.missing_marks') return 'Current readiness for the selected exam';
+  if (intent === 'notices.status' || intent === 'academics.syllabus_coverage' || intent === 'students.intervention_status') return 'Current snapshot only';
   if (['attendance.period_trend', 'fees.period_trend', 'admissions.application_growth'].includes(intent)) return 'Two complete calendar months or quarters';
   if (intent === 'students.parent_meeting_brief') return 'Current academic year, this term or last term';
   if (intent === 'academics.teacher_workload') return 'One to seven dates; this week is Monday–Sunday, including scheduled future dates';
@@ -89,6 +103,15 @@ export function reportPeriod(intent: Intent): string {
   return 'Up to 31 calendar dates';
 }
 export const reportVariants: Partial<Record<Intent, Record<'en-IN' | 'te-IN' | 'hi-IN', string[]>>> = {
+  'notices.status': {"en-IN": ["Notice status"], "te-IN": ["ప్రకటనల స్థితి"], "hi-IN": ["सूचना स्थिति"]},
+  'certificates.issued': {"en-IN": ["Issued certificates"], "te-IN": ["జారీ చేసిన ధ్రువపత్రాలు"], "hi-IN": ["जारी प्रमाणपत्र"]},
+  'diary.coverage': {"en-IN": ["Diary coverage"], "te-IN": ["తరగతి డైరీ నమోదు"], "hi-IN": ["कक्षा डायरी कवरेज"]},
+  'calendar.upcoming': {"en-IN": ["Upcoming school events"], "te-IN": ["రాబోయే పాఠశాల కార్యక్రమాలు"], "hi-IN": ["आगामी स्कूल कार्यक्रम"]},
+  'exams.missing_marks': {"en-IN": ["Missing marks for FA-1"], "te-IN": ["నమోదు కాని మార్కులు FA-1"], "hi-IN": ["गुम अंक FA-1"]},
+  'academics.syllabus_coverage': {"en-IN": ["Syllabus coverage"], "te-IN": ["సిలబస్ పురోగతి"], "hi-IN": ["पाठ्यक्रम कवरेज"]},
+  'academics.assignment_completion': {"en-IN": ["Assignment completion"], "te-IN": ["అసైన్‌మెంట్ సమర్పణలు"], "hi-IN": ["असाइनमेंट पूर्णता"]},
+  'students.intervention_status': {"en-IN": ["Student intervention status"], "te-IN": ["విద్యార్థి జోక్యాల స్థితి"], "hi-IN": ["विद्यार्थी हस्तक्षेप स्थिति"]},
+
   'attendance.unmarked_classes': {
     'en-IN': ['Which classes have incomplete attendance today?'],
     'te-IN': ['ఈరోజు హాజరు నమోదు అసంపూర్తిగా ఉన్న తరగతులు'],
