@@ -74,6 +74,12 @@ export async function sendNotificationToUsers(userIds = [], type, params = {}, c
   // block the existing FCM delivery path.
   const deepLink = context?.deepLink || renderResult.deepLink;
   const inboxIdsByUser = await createInboxEntries(userIds, type, params, deepLink, context);
+  // For one-shot deliveries only the worker that inserted the recipient's
+  // event may send a banner. A replay can still contain newly eligible users.
+  if (context.deliverOnce) {
+    userIds = userIds.filter(id => inboxIdsByUser.has(String(id)));
+    if (!userIds.length) return { successCount: 0, failureCount: 0 };
+  }
 
   // 3️⃣ Fetch Tokens with language preference
   // Keep the recipient identity with each token. The same physical device can
@@ -556,6 +562,7 @@ async function createInboxEntries(userIds, type, params, deepLink, context = {})
               'PROCESSED'
             )
             ON CONFLICT (school_id, idempotency_key) DO UPDATE SET idempotency_key=EXCLUDED.idempotency_key
+            WHERE NOT ${Boolean(context.deliverOnce)}
             RETURNING id
           )
           INSERT INTO notifications (
@@ -576,7 +583,7 @@ async function createInboxEntries(userIds, type, params, deepLink, context = {})
       });
     }
   } catch (err) {
-    if (context.requireInbox) throw err;
+    if (context.requireInbox || context.deliverOnce) throw err;
     logger.warn({ err, event: 'notification_inbox_persist_failed', type }, 'Notification inbox persistence failed; continuing push delivery');
   }
 

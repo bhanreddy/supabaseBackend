@@ -1875,6 +1875,12 @@ router.get('/:id/hard-delete-preview', requirePermission('students.delete'), asy
  * and is gated by the same `students.delete` permission as soft delete.
  */
 router.post('/:id/hard-delete', requirePermission('students.delete'), async (req, res) => {
+  if (process.env.SCHOOLIMS_PRIVACY_ENFORCE_ERASURE === 'true') {
+    return res.status(409).json({
+      error: 'Apply the approved student erasure request from the school privacy workflow.',
+      code: 'PRIVACY_ERASURE_REQUEST_REQUIRED',
+    });
+  }
   try {
     const { id } = req.params;
 

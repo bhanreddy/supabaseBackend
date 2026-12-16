@@ -10,6 +10,7 @@ import { recordDiaryPhotoHistory } from './photoHistory.js';
 import { isAfterDiaryNotificationCutoff } from '../diaryNotificationPolicy.js';
 import { DIARY_DIGEST_MESSAGE } from '../diaryDigestService.js';
 import { sendNotificationToUsers } from '../notificationService.js';
+import { queueLateDiaryWhatsApp } from '../whatsappService.js';
 import logger from '../../utils/logger.js';
 import { privateDiaryAttachmentsEnabled } from '../../utils/diaryStoragePath.js';
 
@@ -365,6 +366,12 @@ export async function notifyDiaryEntriesAfterCutoff(schoolId, entries, {
     && !entry.notification_sent_at
     && isAfterDiaryNotificationCutoff(new Date(entry.updated_at)));
   if (pending.length === 0) return;
+
+  try {
+    await queueLateDiaryWhatsApp(schoolId, [...new Set(pending.map((entry) => entry.class_section_id).filter(Boolean))], db);
+  } catch (error) {
+    logger.warn({ code: error?.code, schoolId }, 'Late diary WhatsApp notification could not be queued');
+  }
 
   try {
     const recipients = await parentRecipientUserIds(schoolId, pending.map((entry) => entry.class_section_id), db);

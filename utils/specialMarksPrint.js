@@ -10,7 +10,7 @@ const subjects = {
   math: 'MATH', maths: 'MATH', mathematics: 'MATH',
   physicalscience: 'PHY', physicalsciences: 'PHY', physics: 'PHY', phy: 'PHY', ps: 'PHY',
   biologicalscience: 'BIO', biologicalsciences: 'BIO', biology: 'BIO', bio: 'BIO', bs: 'BIO',
-  socialscience: 'SOC', socialsciences: 'SOC', socialstudies: 'SOC', social: 'SOC', soc: 'SOC',
+  science: 'SCI', socialscience: 'SOC', socialsciences: 'SOC', socialstudies: 'SOC', social: 'SOC', soc: 'SOC',
 };
 const subjectOrder = ['TEL', 'HIN', 'ENG', 'MATH', 'PHY', 'BIO', 'SOC'];
 const papersPerPage = 8;
@@ -23,9 +23,10 @@ export const SPECIAL_MARKS_PDF_LAYOUTS = ['by_section', 'combined'];
 
 const summaries = [
   { key: 'marks', label: 'TOT', width: 53, style: 'total' },
+  { key: 'progress', label: 'Progress', width: 64, style: 'progress' },
   { key: 'section_rank', label: 'RANK', width: 52, style: 'rank' },
   { key: 'complete_rank', label: 'CLASS<br>RANK', width: 50, style: 'rank' },
-  { key: 'percentage', label: 'PERCENTAGE<br>(%)', width: 50, style: 'percentage outcome' },
+  { key: 'percentage', label: 'PERCENTAGE<br>(%)', width: 60, style: 'percentage outcome' },
   { key: 'gpa', label: 'GPA', width: 52, style: 'outcome' },
   { key: 'verdict', label: 'Pass/Fail<br>Verdict', width: 86, style: 'verdict outcome' },
 ];
@@ -99,7 +100,11 @@ function prepareRegister(sections, pdfOrder, rankKey) {
       const marks = new Map(paperKeys.map((key, paperIndex) => [key, paperCells[paperIndex][0]]));
       const summaryHtml = summaries.map(({ key, style }) => {
         const i = summaryIndex.get(key);
-        return `<td class="${style}">${cellValue(summaryCells[i], register.summaryColumns[i].format)}</td>`;
+        const value = summaryCells[i];
+        const text = key === 'progress'
+          ? `${value > 0 ? '+' : ''}${cellValue(value)}`
+          : cellValue(value, register.summaryColumns[i].format);
+        return `<td class="${style}">${text}</td>`;
       }).join('');
       rows.push({
         studentName: student.student_name,
@@ -153,7 +158,8 @@ export function buildSpecialMarksPrint({ schoolName, exam, sections, pdfOrder = 
           <tr><th rowspan="2">S NO</th><th rowspan="2">NAME</th><th rowspan="2">SEC</th>
             ${pagePapers.map(({ label }) => `<th>${escapeHtml(label)}</th>`).join('')}${summaryHead}</tr>
           <tr class="maximum">${pagePapers.map(({ paper }) => `<th>${cellValue(Number(paper.max_marks || 0))}</th>`).join('')}<th>${cellValue(maximum)}</th></tr></thead>
-          <tbody>${rowsHtml || `<tr><td colspan="${widths.length}">No students match the selected filters.</td></tr>`}</tbody></table></section>`);
+          <tbody>${rowsHtml || `<tr><td colspan="${widths.length}">No students match the selected filters.</td></tr>`}</tbody></table>
+          <p>Progress = total marks − previous Special Exam total. A dash means one or both totals are unavailable.</p></section>`);
       }
     }
   }
@@ -162,7 +168,8 @@ export function buildSpecialMarksPrint({ schoolName, exam, sections, pdfOrder = 
     html: `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(exam.name)} - Special Exam Marks</title><style>
       @page{size:A4 portrait;margin:0}
       *{box-sizing:border-box}body{margin:0;color:#000;background:#fff;font-family:'Times New Roman',Georgia,serif;print-color-adjust:exact;-webkit-print-color-adjust:exact}
-      .sheet{width:209mm;min-height:296mm;padding:18.8mm 17.5mm;break-after:page;page-break-after:always}.sheet:last-child{break-after:auto;page-break-after:auto}
+      .sheet{width:209mm;min-height:296mm;padding:18.8mm 11mm;break-after:page;page-break-after:always}.sheet:last-child{break-after:auto;page-break-after:auto}
+      .sheet p{font-size:7.5pt;margin:2mm 0 0}
       table{width:100%;table-layout:fixed;border-collapse:collapse;font-size:7.5pt}
       th,td{border:.18mm solid #000;text-align:center;vertical-align:middle;padding:.25mm .3mm;line-height:1.12}
       th{height:3.35mm;background:#fff2cc;color:#00f;font-size:6.1pt;overflow-wrap:anywhere;text-transform:uppercase}
@@ -173,6 +180,7 @@ export function buildSpecialMarksPrint({ schoolName, exam, sections, pdfOrder = 
       td.student{background:#9fc5e8;text-transform:uppercase;font-size:6.3pt;font-weight:700;white-space:normal;overflow-wrap:anywhere}
       td.section{font-weight:700;white-space:normal;overflow-wrap:anywhere}td.mark{font-family:Arial,sans-serif;font-size:8.3pt}
       td.total,td.rank,td.outcome{font-style:italic;font-weight:700}td.total{background:#d9d2e9;font-size:9.4pt}
+      th.progress{font-size:5.5pt}td.progress{background:#e7e2f0;font-weight:700}
       td.rank{background:#ffe599;font-size:9pt}td.outcome{background:#b6d7a8;font-size:7.4pt}
       th.verdict,td.verdict{text-align:left;padding-left:.55mm;font-style:italic}th.verdict{text-transform:none}td.verdict{white-space:normal}
     </style></head><body>${pages.join('')}</body></html>`,

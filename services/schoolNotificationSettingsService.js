@@ -32,6 +32,7 @@ const CATEGORY_IDS = new Set(SCHOOL_NOTIFICATION_CATEGORIES.map((category) => ca
 export function notificationCategoryForEvent(eventType = '') {
   if (eventType.startsWith('ATTENDANCE_')) return 'attendance';
   if (eventType.startsWith('FEE_') || eventType.startsWith('FINE_') || eventType === 'ARREARS_REMINDER') return 'fees';
+  if (['EXAM_TIMETABLE_REMINDER', 'EXAM_TIMETABLE_CANCELLED'].includes(eventType)) return 'calendar';
   if (eventType.startsWith('CALENDAR_') || eventType.startsWith('EVENT_') || eventType === 'HOLIDAY_ANNOUNCED' || eventType === 'CRITICAL_INCIDENT') return 'calendar';
   if (eventType.startsWith('DIARY_')) return 'diary';
   if (eventType.startsWith('RESULT_')) return 'results';

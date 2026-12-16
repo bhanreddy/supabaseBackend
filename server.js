@@ -32,6 +32,10 @@ import { errorHandler } from './utils/asyncHandler.js';
 import { sendSuccess } from './utils/apiResponse.js';
 import sql from './db.js';
 import { startSupportNotificationOutboxWorker, stopSupportNotificationOutboxWorker } from './services/supportNotificationOutboxService.js';
+import whatsappRouter, { whatsappWebhookRouter } from './routes/whatsappRoutes.js';
+import nexCoinsRouter, { nexCoinsFinanceRouter, nexCoinsWebhookRouter, startNexCoinsWorker } from './routes/nexCoinsRoutes.js';
+import { NEX_COINS_ADMIN_PATH, NEX_COINS_FINANCE_PATH, NEX_COINS_WEBHOOK_PATH, requireNexCoinsRollout } from './services/nexCoins/config.js';
+import { startWhatsAppWorker, stopWhatsAppWorker } from './services/whatsappService.js';
 import { startVisitorOverstayWorker, stopVisitorOverstayWorker } from './services/visitorOverstayService.js';
 import { startCalendarReminderWorker, stopCalendarReminderWorker } from './services/calendarNotificationService.js';
 import { startContentPublishWorker, stopContentPublishWorker } from './services/content/contentSchedulerService.js';
@@ -166,6 +170,11 @@ app.use((req, res, next) => {
 // Global rate limiter — per-user (JWT) keying, falls back to IP for unauthed routes
 app.use('/api/', apiLimiter);
 
+app.use('/api/v1/webhooks/whatsapp', whatsappWebhookRouter);
+app.use(NEX_COINS_WEBHOOK_PATH, requireNexCoinsRollout, nexCoinsWebhookRouter);
+app.use(NEX_COINS_FINANCE_PATH, requireNexCoinsRollout, nexCoinsFinanceRouter);
+app.use(NEX_COINS_ADMIN_PATH, requireNexCoinsRollout, express.json({ limit: '8kb' }));
+
 // Structured HTTP logging + request id
 app.use(pinoHttp({
     logger,
@@ -291,6 +300,7 @@ import supportTicketRouter from './routes/supportTicketRoutes.js';
 import transportSafetyRouter from './routes/transportSafetyRoutes.js';
 import staffAttendanceV2Router from './routes/staffAttendanceV2Routes.js';
 import notificationRouter from './routes/notificationRoutes.js';
+import privacyRouter from './routes/privacyRoutes.js';
 import aiRouter from './routes/aiRoutes.js';
 import analyticsRouter from './routes/analyticsRoutes.js';
 import adminAnalyticsRouter from './routes/adminAnalyticsRoutes.js';
@@ -467,9 +477,12 @@ app.use('/api/v1', schoolStoriesRouter);
 app.use('/api/v1', schoolHeroSlidesRouter);
 app.use('/api/v1/popups', popupRouter);
 app.use('/api/v1/admin/popups', adminPopupRouter);
+app.use('/api/v1/admin/whatsapp', whatsappRouter);
+app.use(NEX_COINS_ADMIN_PATH, nexCoinsRouter);
 app.use('/api/v1/admin', adminRouter);
 app.use('/api/v1/lms', requireFeature('topbar.lms'), lmsRouter);
 app.use('/api/v1/notifications', notificationRouter);
+app.use('/api/v1/privacy', privacyRouter);
 app.use('/api/v1/ai', requireFeature('menu.ai_doubt_assist'), aiRouter);
 app.use('/api/v1/analytics', analyticsRouter);
 app.use('/api/v1/admin/action-center', actionCenterRouter);
@@ -621,8 +634,10 @@ const c = {
 };
 
 const server = app.listen(port);
+const stopNexCoinsWorker = backgroundWorkersEnabled ? startNexCoinsWorker() : () => {};
 if (backgroundWorkersEnabled) {
     startSupportNotificationOutboxWorker();
+    startWhatsAppWorker();
     startVisitorOverstayWorker();
     startCalendarReminderWorker();
     startContentPublishWorker();
@@ -752,6 +767,8 @@ async function shutdown(signal) {
             server.close(error => error ? reject(error) : resolve());
         });
         stopSupportNotificationOutboxWorker();
+        stopWhatsAppWorker();
+        stopNexCoinsWorker();
         stopVisitorOverstayWorker();
         stopCalendarReminderWorker();
         stopContentPublishWorker();

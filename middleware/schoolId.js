@@ -12,6 +12,7 @@
 const JWT_SCHOOL_ID_PATHS = [
   /^\/api\/v1\/results\/(?:exam-intelligence|exam-analytics)(?:\/.*)?$/i,
   /^\/api\/v1\/media(?:\/.*)?$/i,
+  /^\/api\/v1\/privacy(?:\/.*)?$/i,
   // Transport is an authenticated, tenant-bound domain.  A build-time client
   // school_id is not an authorization boundary and must never select data.
   // Keep this broad rule before the legacy transport exceptions below so every
@@ -86,6 +87,8 @@ const JWT_SCHOOL_ID_PATHS = [
   // SaaS subscription portal / PhonePe checkout: tenant is always the verified
   // admin's school, never the build-time/query school_id supplied by a client.
   /^\/api\/v1\/admin\/subscription(?:\/.*)?$/i,
+  /^\/api\/v1\/admin\/whatsapp(?:\/.*)?$/i,
+  /^\/api\/v1\/admin\/nex-coins(?:\/.*)?$/i,
   // Self-service profile picture (all portals): multipart PATCH runs before
   // multer parses the body, and this is a strictly self-scoped route — school_id
   // is taken from the JWT, never from client query/body.

@@ -12,6 +12,7 @@ import { emitSchoolEvent, AUTOMATION_EVENTS } from '../services/automationEventS
 
 const router = express.Router();
 import { sendNotificationToUsers } from '../services/notificationService.js';
+import { queueWhatsAppMessages } from '../services/whatsappService.js';
 import { recordAdminAttendanceBatch } from '../services/staffAttendanceV2Service.js';
 import { resolveSchoolDay } from '../services/workingDayResolver.js';
 import { enrichStudentsWithStreaks } from '../services/attendanceStreakService.js';
@@ -646,6 +647,13 @@ router.post('/', requireAuth, asyncHandler(async (req, res) => {
         sends.push(
           sendNotificationToUsers([...new Set(absentUserIds)], 'ATTENDANCE_ABSENT', { date: notificationDate })
         );
+        sends.push(queueWhatsAppMessages({
+          schoolId: req.schoolId,
+          eventType: 'ATTENDANCE_ABSENT',
+          eventKey: `attendance:${notificationDate}:${session}`,
+          candidates: allTargetUsers.filter(({ role, student_id }) => role === 'parent'
+            && String(statusByStudent.get(String(student_id))).toLowerCase() === 'absent'),
+        }));
       }
       if (presentUserIds.length > 0) {
         sends.push(

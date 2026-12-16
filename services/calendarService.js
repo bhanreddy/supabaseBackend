@@ -287,6 +287,7 @@ export const CalendarService = {
     const eventType = data.is_holiday
       ? 'HOLIDAY'
       : canonicalizeEventType(data.event_type || 'SCHOOL_EVENT');
+    const schedules = data.reminder_schedules ?? (eventType === 'EXAM' ? ['1d'] : ['1d', '1h']);
     const priority = canonicalizePriority(data.priority);
     if (data.school_id && Number(data.school_id) !== numericSchoolId) {
       logger.warn({ attemptedSchoolId: data.school_id, numericSchoolId }, 'calendar_ignored_foreign_school_id');
@@ -329,7 +330,7 @@ export const CalendarService = {
           ${data.source_module || 'MANUAL'}, ${data.source_entity_id || null},
           ${data.recurrence_rule ? tx.json(data.recurrence_rule) : null},
           ${data.recurrence_parent_id || null},
-          ${tx.json(data.reminder_schedules || ['1d', '1h'])},
+          ${tx.json(schedules)},
           ${tx.json(data.attachments || [])}, ${userId || null}, ${publishedAt}
           ${schema.overrides ? tx`, ${data.override_event_ids || []}, ${data.override_reason || null}` : tx``}
         )
@@ -355,7 +356,7 @@ export const CalendarService = {
 
       // Schedule reminders if published (use defaults when caller omitted schedules)
       if (initialStatus === 'PUBLISHED') {
-        const remindTimes = computeReminderTimestamps(startDatetime, data.reminder_schedules || ['1d', '1h']);
+        const remindTimes = computeReminderTimestamps(startDatetime, schedules);
         for (const rTime of remindTimes) {
           await tx`
             INSERT INTO calendar_event_reminders (school_id, event_id, remind_at)
@@ -1093,9 +1094,6 @@ export const CalendarService = {
     }
 
     const isExamModule = sourceModule === 'EXAM';
-    const [rollout] = isExamModule ? await sql`SELECT value FROM school_settings
-      WHERE school_id = ${numericSchoolId} AND key = 'attendance_calendar_v2_enabled'` : [];
-    const enhancedExamAlerts = isExamModule && rollout?.value === 'true' && (await attendanceCalendarSchema(sql)).ready;
     const normalizedData = {
       ...eventData,
       status: eventData.status || 'PUBLISHED',
@@ -1109,8 +1107,8 @@ export const CalendarService = {
       timetable_enabled: eventData.timetable_enabled !== undefined
         ? eventData.timetable_enabled
         : (eventData.affects_timetable !== undefined ? !eventData.affects_timetable : null),
-      notify: enhancedExamAlerts ? true : eventData?.notify !== undefined ? eventData.notify : !isExamModule,
-      skip_notifications: enhancedExamAlerts ? false : eventData?.skip_notifications !== undefined ? eventData.skip_notifications : isExamModule,
+      // The timetable owns exam messages, including the day-before reminder.
+      ...(isExamModule ? { notify: false, skip_notifications: true, reminder_schedules: [] } : {}),
     };
 
     const [existing] = await sql`

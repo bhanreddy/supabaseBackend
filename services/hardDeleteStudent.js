@@ -226,7 +226,7 @@ export async function getStudentHardDeletePreview(schoolId, studentId) {
   return queryFeePreview(sql, sid, studentId);
 }
 
-async function runDeleteTransaction(tx, schoolId, studentId, confirmFeeDeletion) {
+async function runDeleteTransaction(tx, schoolId, studentId, { confirmFeeDeletion, preserveGuardianRecords }) {
   // Prevent a fee assignment from being inserted after the safety check. The
   // student row stays locked until this transaction commits or rolls back.
   await tx`
@@ -265,6 +265,7 @@ async function runDeleteTransaction(tx, schoolId, studentId, confirmFeeDeletion)
     FROM public.student_parents sp
     JOIN target_students ts ON ts.id = sp.student_id
     WHERE sp.school_id = ${schoolId}
+      AND NOT ${preserveGuardianRecords}
       AND NOT EXISTS (
         SELECT 1 FROM public.student_parents sp2
         WHERE sp2.parent_id = sp.parent_id
@@ -769,8 +770,12 @@ async function runDeleteTransaction(tx, schoolId, studentId, confirmFeeDeletion)
 async function deleteAuthUsers(authUserIds) {
   const failures = [];
   for (const userId of authUserIds) {
-    const { error } = await supabaseAdmin.auth.admin.deleteUser(userId);
-    if (error) failures.push({ userId, error: error.message });
+    try {
+      const { error } = await supabaseAdmin.auth.admin.deleteUser(userId);
+      if (error) failures.push({ userId, error: error.message });
+    } catch (error) {
+      failures.push({ userId, error: error.message });
+    }
   }
   return failures;
 }
@@ -779,19 +784,22 @@ async function deleteAuthUsers(authUserIds) {
  * Permanently delete a student and all associated data within one school.
  * @param {number} schoolId  Tenant id (from the caller's JWT).
  * @param {string} studentId Student UUID.
- * @param {{ confirmFeeDeletion?: boolean }} [options]
+ * @param {{ confirmFeeDeletion?: boolean, preserveGuardianRecords?: boolean, authorize?: Function, onDatabasePurge?: Function }} [options]
  * @returns {Promise<{ deleted: boolean, stats: object, authFailures: object[] }>}
  */
 export async function hardDeleteStudent(schoolId, studentId, options = {}) {
   // Middleware always sets req.schoolId as a string; coerce so the API path works.
   const sid = validateDeleteTarget(schoolId, studentId);
 
-  const result = await sql.begin((tx) => runDeleteTransaction(
-    tx,
-    sid,
-    studentId,
-    options.confirmFeeDeletion === true,
-  ));
+  const result = await sql.begin(async (tx) => {
+    await options.authorize?.(tx);
+    const deletion = await runDeleteTransaction(tx, sid, studentId, {
+      confirmFeeDeletion: options.confirmFeeDeletion === true,
+      preserveGuardianRecords: options.preserveGuardianRecords === true,
+    });
+    if ((deletion.stats.students ?? 0) > 0) await options.onDatabasePurge?.(tx, deletion.authUserIds);
+    return deletion;
+  });
 
   let authFailures = [];
   if (result.authUserIds.length > 0 && supabaseAdmin) {

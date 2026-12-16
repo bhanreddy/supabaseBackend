@@ -7,6 +7,7 @@ import { isSecondaryAssessmentClass, usesSummativeMarksRegister, summativeFormat
 import { resolveFormativePrintPapers } from '../services/assessmentPrintPapersService.js';
 import { assessmentPrintSubjects } from '../services/assessmentPrintMarksService.js';
 import { summarizeStudentMarks, displayAssessmentPapers } from '../services/marksTotalsService.js';
+import { previousSpecialExamTotals } from '../services/specialExamProgress.js';
 import { classifyMarksResult } from '../utils/resultWorkbooks.js';
 import { rankResultRows } from '../services/resultRankingService.js';
 import { buildSpecialMarksPrint, SPECIAL_MARKS_PDF_LAYOUTS, SPECIAL_MARKS_PDF_ORDERS } from '../utils/specialMarksPrint.js';
@@ -43,9 +44,18 @@ test('Special Exam export ranks across the full class before applying section an
       if (values.includes(sectionA)) assert.match(query, /exam\.exam_type = 'special' OR/);
       return { fragment: query, values };
     }
-    assert.match(query, /^SELECT\b/);
+    assert.match(query, /^(SELECT|WITH effective_papers)\b/);
     assert.ok(values.includes(schoolId));
-    if (query.includes('exam.id, exam.name')) return [{ id: examId, name: 'Special', exam_type: 'special' }];
+    if (query.startsWith('WITH effective_papers')) {
+      assert.ok(values.includes(schoolId) && values.includes(examId) && values.includes('year'));
+      assert.match(query, /e.exam_type = 'special' AND e.status <> 'cancelled'/);
+      return [
+        { ...marks[0], marks_obtained: '10.25' },
+        { ...marks[1], marks_obtained: 0 },
+        { ...marks[1], exam_subject_id: 'pending', mark_id: null },
+      ];
+    }
+    if (query.includes('exam.id, exam.name')) return [{ id: examId, name: 'Special', exam_type: 'special', academic_year_id: 'year' }];
     if (query.includes('COALESCE(NULLIF(teacher_person')) return sections;
     if (query.includes('subject.name AS subject_name')) return papers;
     if (query.includes('mark.id AS mark_id')) return marks;
@@ -60,7 +70,7 @@ test('Special Exam export ranks across the full class before applying section an
     UUID_RE: /^[0-9a-f-]{36}$/i, ACTIVE_STUDENT_STATUS_ID: 'active', sql,
     ASSESSMENT_PRINT_MARKS_MODES: ['original', 'passing_criteria'], getRequestedRankingMethod: async () => 'competition',
     usesSummativeMarksRegister, assessmentPrintSubjects, summarizeStudentMarks, classifyMarksResult,
-    rankResultRows, displayAssessmentPapers, sendSuccess, buildSpecialMarksPrint, SPECIAL_MARKS_PDF_LAYOUTS, SPECIAL_MARKS_PDF_ORDERS,
+    previousSpecialExamTotals, rankResultRows, displayAssessmentPapers, sendSuccess, buildSpecialMarksPrint, SPECIAL_MARKS_PDF_LAYOUTS, SPECIAL_MARKS_PDF_ORDERS,
     buildSchoolMarksWorkbook: ({ sections: exportSections }) => exportSections,
   };
   vm.runInNewContext(selectionSource.slice(selectionStart, selectionEnd).replace('export ', '')
@@ -71,11 +81,13 @@ test('Special Exam export ranks across the full class before applying section an
   assert.equal(selected.length, 2);
   assert.equal(selected[0].students.length, 1);
   assert.equal(selected[0].students[0].rank, 2);
+  assert.equal(selected[0].students[0].previous_special_total, 10.25);
   assert.equal(selected[0].students[0].complete_class_rank, 3);
   assert.equal(selected[1].students.length, 0);
   const print = async (filters) => (await handler({ schoolId, params: { examId }, query: { format: 'print', ...filters } }, res)).data;
   const { html, pdf_orientation: orientation } = await print({ ...query, pdf_order: 'rank_asc', pdf_layout: 'combined' });
   assert.equal(orientation, 'portrait');
+  assert.match(html, /class="progress">\+13\.75</);
   assert.match(html, /<td class="rank">2<\/td><td class="rank">3<\/td>.*<td class="verdict outcome">Fail<\/td>/);
   assert.doesNotMatch(html, /Other section|>Passes<|>Unranked</);
 
@@ -94,6 +106,7 @@ test('Special Exam export ranks across the full class before applying section an
   }
   const passed = await print({ result_status: 'pass', pdf_order: 'rank_asc', pdf_layout: 'combined' });
   assert.match(passed.html, /Other section.*class="section">B<.*class="rank">1<\/td><td class="rank">1<\/td>/);
+  assert.match(passed.html, /Passes.*class="progress">—</);
   assert.match(passed.html, /Passes.*class="section">A<.*class="rank">1<\/td><td class="rank">2<\/td>/);
   assert.doesNotMatch(passed.html, />Fails<|>Unranked</);
 });

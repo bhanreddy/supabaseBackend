@@ -3,7 +3,8 @@ import { sendNotificationToUsers } from './notificationService.js';
 import logger from '../utils/logger.js';
 import { processAttendanceCalendarAlerts, nextCalendarAlertTime } from './attendanceCalendarAlerts.js';
 import { isHolidayEvent, policyForDate, schoolToday } from './attendanceCalendarModel.js';
-import { calendarTimezone } from './calendarTime.js';
+import { calendarTimezone, examCalendarTime } from './calendarTime.js';
+import { processExamTimetableAlerts } from './examTimetableAlerts.js';
 import { attendanceCalendarSchema } from './attendanceCalendarSchema.js';
 
 /**
@@ -134,6 +135,7 @@ export async function resolveTargetUserIds(schoolId, eventId, tx = sql) {
  * Format a human-readable date and time range.
  */
 function formatEventDate(event) {
+  if (['EXAM', 'TEST'].includes(event.event_type)) return examCalendarTime(event);
   const datePart = event.start_date;
   if (event.is_all_day) return datePart;
   const start = event.start_datetime ? new Date(event.start_datetime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
@@ -223,7 +225,8 @@ export async function notifyEventCancelled(schoolId, event, reason) {
     const userIds = await resolveTargetUserIds(schoolId, event.id);
     if (!userIds || userIds.length === 0) return;
 
-    const message = `The event scheduled for ${event.start_date} has been cancelled.${reason ? ` Reason: ${reason}` : ''}`;
+    const when = ['EXAM', 'TEST'].includes(event.event_type) ? examCalendarTime(event) : event.start_date;
+    const message = `The event scheduled for ${when} has been cancelled.${reason ? ` Reason: ${reason}` : ''}`;
 
     await sendNotificationToUsers(userIds, 'CALENDAR_EVENT_CANCELLED', {
       title: event.title,
@@ -248,7 +251,7 @@ export async function processPendingReminders({ db = sql, notify = sendNotificat
         SELECT
           r.id as reminder_id, r.school_id, r.event_id, r.remind_at,
           e.title, e.description, e.start_date, e.start_datetime, e.end_datetime,
-          e.is_all_day, e.location, e.status, e.event_type, e.holiday_type
+          e.is_all_day, e.location, e.status, e.event_type, e.holiday_type, e.source_module
         FROM calendar_event_reminders r
         JOIN calendar_events e ON r.event_id = e.id
         WHERE r.status = 'PENDING'
@@ -262,6 +265,11 @@ export async function processPendingReminders({ db = sql, notify = sendNotificat
 
       for (const item of pending) {
         try {
+          // Retire legacy per-paper jobs, including the old one-hour reminder.
+          if (item.source_module === 'EXAM') {
+            await tx`UPDATE calendar_event_reminders SET status = 'CANCELLED', updated_at = now() WHERE id = ${item.reminder_id}`;
+            continue;
+          }
           if (isHolidayEvent(item) || ['EXAM', 'TEST'].includes(item.event_type)) {
             const [flag] = await tx`SELECT value FROM school_settings WHERE school_id = ${item.school_id} AND key = 'attendance_calendar_v2_enabled'`;
             if (flag?.value === 'true' && (await attendanceCalendarSchema(tx)).ready) {
@@ -329,20 +337,15 @@ let reminderTimer = null;
 export function startCalendarReminderWorker() {
   if (reminderTimer) return;
 
-  // Initial check shortly after startup
-  setTimeout(() => {
-    processAttendanceCalendarAlerts({ db: sql, notify: sendNotificationToUsers, resolveTargets: resolveTargetUserIds }).catch(err => logger.error({ err }, 'attendance_calendar_alerts_failed'));
-    processPendingReminders().catch((err) => {
-      logger.error({ err }, 'calendar_initial_reminders_failed');
-    });
-  }, 5000);
-
-  reminderTimer = setInterval(() => {
+  const tick = () => {
+    processExamTimetableAlerts({ db: sql, notify: sendNotificationToUsers }).catch(err => logger.error({ err }, 'exam_timetable_alerts_failed'));
     processAttendanceCalendarAlerts({ db: sql, notify: sendNotificationToUsers, resolveTargets: resolveTargetUserIds }).catch(err => logger.error({ err }, 'attendance_calendar_alerts_failed'));
     processPendingReminders().catch((err) => {
       logger.error({ err }, 'calendar_interval_reminders_failed');
     });
-  }, 60 * 1000);
+  };
+  setTimeout(tick, 5000);
+  reminderTimer = setInterval(tick, 60 * 1000);
 
   if (typeof reminderTimer.unref === 'function') {
     reminderTimer.unref();

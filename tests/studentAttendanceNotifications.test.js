@@ -5,7 +5,7 @@ import express from 'express';
 const today = '2026-10-23';
 const students = ['student-1', 'student-2', 'student-3'];
 const enrollments = students.map((student_id) => ({ student_id, enrollment_id: `enrollment-${student_id}` }));
-const state = { rows: [], sends: [], events: [], recipientQueries: [], committed: false, failCommit: false };
+const state = { rows: [], sends: [], whatsapp: [], events: [], recipientQueries: [], committed: false, failCommit: false };
 
 function sql(strings, ...values) {
   if (typeof strings === 'string') return strings;
@@ -77,6 +77,12 @@ mock.module('../services/notificationService.js', { namedExports: {
     state.sends.push({ ids, type, params });
   },
 } });
+mock.module('../services/whatsappService.js', { namedExports: {
+  queueWhatsAppMessages: async (event) => {
+    assert.equal(state.committed, true);
+    state.whatsapp.push(event);
+  },
+} });
 mock.module('../services/automationEventService.js', { namedExports: {
   AUTOMATION_EVENTS: { STUDENT_ATTENDANCE_RISK_CHANGED: 'attendance-risk' },
   emitSchoolEvent: (name, payload) => state.events.push({ name, ...payload }),
@@ -118,6 +124,7 @@ beforeEach(() => {
 
 function resetNotifications() {
   state.sends = [];
+  state.whatsapp = [];
   state.events = [];
   state.recipientQueries = [];
   state.committed = false;
@@ -147,6 +154,10 @@ test('first marking notifies all submitted students and parents with the session
     { ids: ['user-student-2', 'parent-student-2'], type: 'ATTENDANCE_ABSENT', params: { date: today } },
     { ids: ['user-student-1', 'parent-student-1', 'user-student-3', 'parent-student-3'], type: 'ATTENDANCE_PRESENT', params: { message: `Attendance marked for ${today}.` } },
   ]);
+  assert.deepEqual(state.whatsapp, [{
+    schoolId: 12, eventType: 'ATTENDANCE_ABSENT', eventKey: `attendance:${today}:morning`,
+    candidates: [{ student_id: 'student-2', user_id: 'parent-student-2', role: 'parent' }],
+  }]);
 });
 
 test('an older attendance payload can use the server default session and retry unchanged rows', async () => {
@@ -188,6 +199,7 @@ test('unchanged retries succeed with the full count and send no notifications', 
   assert.deepEqual(state.recipientQueries, []);
   assert.deepEqual(state.sends, []);
   assert.deepEqual(state.events, []);
+  assert.deepEqual(state.whatsapp, []);
 });
 
 test('first afternoon marks notify even if the derived daily status is unchanged', async () => {
@@ -239,4 +251,5 @@ test('a failed transaction sends no notifications or automation events', async (
   assert.equal(response.status, 500);
   assert.deepEqual(state.sends, []);
   assert.deepEqual(state.events, []);
+  assert.deepEqual(state.whatsapp, []);
 });

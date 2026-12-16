@@ -56,6 +56,25 @@ export const NotificationEventConfig = Object.freeze({
         requiredParams: ['message']
     },
 
+    EXAM_TIMETABLE_REMINDER: {
+        channelId: 'notification_default',
+        sound: 'notification_default.wav',
+        titleTemplate: '📅 {{title}} tomorrow',
+        titleTemplate_te: '📅 రేపు {{title}}',
+        bodyTemplate: '{{message}}',
+        deepLink: '/(tabs)/timetable',
+        requiredParams: ['title', 'message']
+    },
+    EXAM_TIMETABLE_CANCELLED: {
+        channelId: 'notification_default',
+        sound: 'notification_default.wav',
+        titleTemplate: '❌ {{title}}',
+        titleTemplate_te: '❌ {{title_te}}',
+        bodyTemplate: '{{message}}',
+        deepLink: '/(tabs)/timetable',
+        requiredParams: ['title', 'message']
+    },
+
     // ===== COMPLAINTS (General) =====
     COMPLAINT_CREATED: {   // Staff → Parent (student login)
         channelId: 'emergency',

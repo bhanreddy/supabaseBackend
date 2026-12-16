@@ -23,6 +23,11 @@ eq(
   'Mon-Sat included, Sunday skipped'
 );
 eq(
+  buildExamDates({ startDate: '2026-07-25', endDate: '2026-08-02', allowedWeekdays: ['sunday'], excludedDates: ['2026-08-02'] }),
+  ['2026-07-26'],
+  'Sunday can be selected alone and individual Sundays can still be excluded'
+);
+eq(
   buildExamDates({ startDate: '2026-07-20', endDate: '2026-07-26', includeSaturdays: false, excludedDates: [], gapDays: 0 }),
   ['2026-07-20', '2026-07-21', '2026-07-22', '2026-07-23', '2026-07-24'],
   'Saturday excluded when include_saturdays=false'
@@ -159,6 +164,8 @@ eq(
 
 // ── normalizeParams validation ──────────────────────────────────────────
 const base = { class_ids: ['c1'], start_date: '2026-07-20', end_date: '2026-07-24' };
+ok(!normalizeParams(base).allowed_weekdays.includes('sunday'), 'Sunday stays off by default');
+eq(normalizeParams({ ...base, allowed_weekdays: ['Sunday', 'sunday'] }).allowed_weekdays, ['sunday'], 'Sunday is opt-in');
 ok(normalizeParams(base).mode === 'aligned', 'defaults to aligned mode');
 ok(normalizeParams({ ...base, mode: 'per_class' }).mode === 'per_class', 'per_class mode accepted');
 assert.throws(() => normalizeParams({ ...base, class_ids: [] }), ExamTimetableError); assertions++;

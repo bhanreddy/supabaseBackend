@@ -29,7 +29,8 @@ import {
 } from '../services/examResultPublishingService.js';
 import { ACTIVE_STUDENT_STATUS_ID } from '../utils/activeStudentFilter.js';
 import CalendarService from '../services/calendarService.js';
-import { attendanceCalendarSchema } from '../services/attendanceCalendarSchema.js';
+import { processExamTimetableAlerts, queueTimetablePublication, queueTimetableCancellation } from '../services/examTimetableAlerts.js';
+export { notifyPublishedTimetableUsers } from '../services/examTimetableAlerts.js';
 import { RESULT_PUBLICATION_GATED_EXAM_TYPES } from '../utils/examResultVisibility.js';
 import { emitSchoolEvent, AUTOMATION_EVENTS } from '../services/automationEventService.js';
 import {
@@ -75,6 +76,7 @@ import {
 } from '../utils/resultWorkbooks.js';
 import { buildAssessmentMarksPrint } from '../utils/assessmentMarksPrint.js';
 import { buildSpecialMarksPrint, SPECIAL_MARKS_PDF_LAYOUTS, SPECIAL_MARKS_PDF_ORDERS } from '../utils/specialMarksPrint.js';
+import { previousSpecialExamTotals } from '../services/specialExamProgress.js';
 import { ASSESSMENT_PRINT_MARKS_MODES, assessmentPrintSubjects } from '../services/assessmentPrintMarksService.js';
 import { resolveFormativePrintPapers } from '../services/assessmentPrintPapersService.js';
 import { isSecondaryAssessmentClass, prepareSummativeMarksSection, summativeFormativeKeys, usesSummativeMarksRegister } from '../services/summativeMarksPrintService.js';
@@ -95,7 +97,7 @@ const familyResultVisibility = () => sql`
   )
 `;
 
-async function syncExamSubjectToCalendar(schoolId, examSubjectId, options = {}) {
+async function syncExamSubjectToCalendar(schoolId, examSubjectId) {
   try {
     const [row] = await sql`
       SELECT
@@ -111,7 +113,7 @@ async function syncExamSubjectToCalendar(schoolId, examSubjectId, options = {}) 
       WHERE es.id = ${examSubjectId} AND es.school_id = ${schoolId}
         AND es.deleted_at IS NULL AND e.deleted_at IS NULL AND e.status <> 'cancelled'
     `;
-    if (!row?.exam_date || (!row.timetable_published && !options.force)) {
+    if (!row?.exam_date || !row.timetable_published) {
       await CalendarService.syncSourceEvent(schoolId, 'EXAM', examSubjectId, null);
       return;
     }
@@ -156,21 +158,21 @@ async function syncExamPapersToCalendar(schoolId, examId) {
       WHERE exam_id = ${examId} AND school_id = ${schoolId} AND exam_date IS NOT NULL AND deleted_at IS NULL
     `;
     for (const paper of papers) {
-      await syncExamSubjectToCalendar(schoolId, paper.id, { force: true });
+      await syncExamSubjectToCalendar(schoolId, paper.id);
     }
   } catch (err) {
     console.error(`[resultsRoutes] Failed to sync exam papers to calendar:`, err.message);
   }
 }
 
-async function removeExamCalendarEvents(schoolId, examId) {
+async function removeExamCalendarEvents(schoolId, examId, paperIds = null) {
   try {
-    const papers = await sql`
+    const ids = paperIds ?? (await sql`
       SELECT id FROM exam_subjects
       WHERE exam_id = ${examId} AND school_id = ${schoolId}
-    `;
-    for (const paper of papers) {
-      await CalendarService.syncSourceEvent(schoolId, 'EXAM', paper.id, null);
+    `).map(p => p.id);
+    for (const id of ids) {
+      await CalendarService.syncSourceEvent(schoolId, 'EXAM', id, null);
     }
   } catch (err) {
     console.error(`[resultsRoutes] Failed to clear calendar events for exam:`, err.message);
@@ -351,95 +353,14 @@ export async function revertExamTimetableToDraft(schoolId, examId, tx = sql) {
   return updated;
 }
 
-export async function notifyPublishedTimetableUsers(schoolId, exam, options = {}) {
+async function dispatchTimetableAlert(jobId) {
+  if (!jobId) return 0;
   try {
-    const db = options.db || sql;
-    // Enhanced schools use the durable calendar delivery queue, which applies
-    // exam opt-outs, quiet hours and per-recipient preferences. Avoid a second
-    // consolidated push from the legacy publication path.
-    const [rollout] = await db`SELECT value FROM school_settings WHERE school_id = ${schoolId} AND key = 'attendance_calendar_v2_enabled'`;
-    if (rollout?.value === 'true' && (await attendanceCalendarSchema(db)).ready) return { recipientCount: 0, userIds: [], queuedByCalendar: true };
-    let sendNotification = options.sendNotification;
-    if (!sendNotification) {
-      const { sendNotificationToUsers } = await import('../services/notificationService.js');
-      sendNotification = sendNotificationToUsers;
-    }
-
-    const users = await db`
-      WITH target_students AS (
-        SELECT DISTINCT se.student_id
-        FROM exam_subjects es
-        JOIN class_sections cs
-          ON cs.class_id = es.class_id
-         AND cs.academic_year_id = ${exam.academic_year_id}
-         AND cs.school_id = ${schoolId}
-         AND cs.deleted_at IS NULL
-        JOIN student_enrollments se
-          ON se.class_section_id = cs.id
-         AND se.academic_year_id = ${exam.academic_year_id}
-         AND se.school_id = ${schoolId}
-         AND se.status = 'active'
-         AND se.deleted_at IS NULL
-        JOIN students active_student
-          ON active_student.id = se.student_id
-         AND active_student.school_id = ${schoolId}
-         AND active_student.deleted_at IS NULL
-         AND active_student.status_id = ${ACTIVE_STUDENT_STATUS_ID}
-        WHERE es.exam_id = ${exam.id}
-          AND es.school_id = ${schoolId}
-          AND es.deleted_at IS NULL
-          AND (es.class_section_id IS NULL OR cs.id = es.class_section_id)
-      )
-      SELECT DISTINCT u.id AS user_id
-      FROM target_students ts
-      JOIN students st ON st.id = ts.student_id
-        AND st.school_id = ${schoolId}
-        AND st.deleted_at IS NULL
-        AND st.status_id = ${ACTIVE_STUDENT_STATUS_ID}
-      JOIN users u
-        ON u.person_id = st.person_id
-       AND u.school_id = ${schoolId}
-       AND u.account_status = 'active'
-       AND u.deleted_at IS NULL
-      UNION
-      SELECT DISTINCT u.id AS user_id
-      FROM target_students ts
-      JOIN student_parents sp
-        ON sp.student_id = ts.student_id
-       AND sp.school_id = ${schoolId}
-       AND sp.deleted_at IS NULL
-      JOIN parents p
-        ON p.id = sp.parent_id
-       AND p.school_id = ${schoolId}
-       AND p.deleted_at IS NULL
-      JOIN users u
-        ON u.person_id = p.person_id
-       AND u.school_id = ${schoolId}
-       AND u.account_status = 'active'
-       AND u.deleted_at IS NULL
-    `;
-
-    const userIds = users.map((u) => u.user_id);
-    if (userIds.length === 0) return { recipientCount: 0, userIds: [] };
-
-    const message = `The exam timetable and syllabus for ${exam.name} have been published. Check your schedule and syllabus portions.`;
-    const message_te = `${exam.name} పరీక్షల టైమ్‌టేబుల్ మరియు సిలబస్ ప్రచురించబడ్డాయి. పూర్తి వివరాలను పరిశీలించండి.`;
-    const deepLink = `/(tabs)/timetable?examId=${exam.id}`;
-
-    await sendNotification(userIds, 'EXAM_TIMETABLE_PUBLISHED', {
-      message,
-      message_te,
-    }, {
-      schoolId,
-      deepLink,
-      examId: exam.id,
-      idempotencyKey: `exam_timetable_published:${exam.id}:${options.version || exam.timetable_published_version || 1}`,
-    });
-
-    return { recipientCount: userIds.length, userIds };
+    const { sendNotificationToUsers } = await import('../services/notificationService.js');
+    return await processExamTimetableAlerts({ db: sql, notify: sendNotificationToUsers, jobId });
   } catch (error) {
-    console.error('[resultsRoutes] Failed to notify users about published exam timetable & syllabus', error);
-    return { recipientCount: 0, userIds: [], error: error.message };
+    console.error('[resultsRoutes] Timetable notification left for the reminder worker', error);
+    return 0;
   }
 }
 
@@ -775,31 +696,30 @@ router.put('/exams/:id', requirePermission('exams.manage'), asyncHandler(async (
     }
   }
 
-  const [updated] = await sql`
-    UPDATE exams
-    SET 
-      name = COALESCE(${name ?? null}, name),
-      academic_year_id = COALESCE(${academic_year_id ?? null}, academic_year_id),
-      exam_type = COALESCE(${exam_type ?? null}, exam_type),
-      start_date = COALESCE(${start_date ?? null}, start_date),
-      end_date = COALESCE(${end_date ?? null}, end_date),
-      status = COALESCE(${status ?? null}, status)
-    WHERE id = ${id} AND school_id = ${req.schoolId}
-    RETURNING *
-  `;
-
-  if (!updated) {
-    return res.status(404).json({ error: 'Exam not found' });
-  }
-
-  if (start_date !== undefined || end_date !== undefined || academic_year_id !== undefined || name !== undefined) {
-    const reverted = await revertExamTimetableToDraft(req.schoolId, id);
-    if (reverted) {
-      updated.timetable_published = false;
-      updated.timetable_published_at = null;
-      updated.timetable_version = reverted.timetable_version;
-    }
-  }
+  const { updated, jobId, reverted } = await sql.begin(async tx => {
+    const [before] = await tx`SELECT * FROM exams WHERE id = ${id} AND school_id = ${req.schoolId}
+      AND deleted_at IS NULL FOR UPDATE`;
+    if (!before) return {};
+    const jobId = status === 'cancelled' ? await queueTimetableCancellation(tx, req.schoolId, before) : null;
+    const reverted = before.timetable_published && (status === 'cancelled' || start_date !== undefined
+      || end_date !== undefined || academic_year_id !== undefined || name !== undefined);
+    const [updated] = await tx`
+      UPDATE exams
+      SET name = COALESCE(${name ?? null}, name),
+          academic_year_id = COALESCE(${academic_year_id ?? null}, academic_year_id),
+          exam_type = COALESCE(${exam_type ?? null}, exam_type),
+          start_date = COALESCE(${start_date ?? null}, start_date),
+          end_date = COALESCE(${end_date ?? null}, end_date),
+          ${reverted ? tx`timetable_published = FALSE, timetable_published_at = NULL, timetable_version = timetable_version + 1,` : tx``}
+          status = COALESCE(${status ?? null}, status)
+      WHERE id = ${id} AND school_id = ${req.schoolId}
+      RETURNING *
+    `;
+    return { updated, jobId, reverted };
+  });
+  if (!updated) return res.status(404).json({ error: 'Exam not found' });
+  if (reverted) await removeExamCalendarEvents(req.schoolId, id);
+  await dispatchTimetableAlert(jobId);
 
   return sendSuccess(res, req.schoolId, { message: 'Exam updated', exam: updated });
 }));
@@ -839,7 +759,16 @@ router.delete('/exams/:id', requirePermission('exams.manage'), asyncHandler(asyn
 
   // exam_subjects, marks, room allocations and seat assignments are all
   // protected by ON DELETE CASCADE. One scoped delete is therefore atomic.
-  await sql`DELETE FROM exams WHERE id = ${id} AND school_id = ${req.schoolId}`;
+  const { jobId, paperIds } = await sql.begin(async tx => {
+    const [before] = await tx`SELECT * FROM exams WHERE id = ${id} AND school_id = ${req.schoolId} FOR UPDATE`;
+    if (!before) return { paperIds: [] };
+    const jobId = await queueTimetableCancellation(tx, req.schoolId, before);
+    const papers = await tx`SELECT id FROM exam_subjects WHERE exam_id = ${id} AND school_id = ${req.schoolId}`;
+    await tx`DELETE FROM exams WHERE id = ${id} AND school_id = ${req.schoolId}`;
+    return { jobId, paperIds: papers.map(p => p.id) };
+  });
+  await removeExamCalendarEvents(req.schoolId, id, paperIds);
+  await dispatchTimetableAlert(jobId);
   return sendSuccess(res, req.schoolId, { message: 'Exam deleted successfully' });
 }));
 
@@ -2293,6 +2222,9 @@ router.get('/accounts/exams/:examId/marks/export', requireAuth, requireRole('acc
       students: rankedStudents,
     };
   });
+  const previousTotals = specialExam
+    ? await previousSpecialExamTotals(sql, req.schoolId, exam, [...selectedSectionIds])
+    : null;
   const completeClassRanks = new Map();
   if (specialExam) {
     // Include the full class cohort before limiting the sections and verdicts shown in the file.
@@ -2323,6 +2255,7 @@ router.get('/accounts/exams/:examId/marks/export', requireAuth, requireRole('acc
     });
     return { ...section, students: specialExam ? students.map((student) => ({
       ...student, complete_class_rank: completeClassRanks.get(`${section.classSection.id}:${student.student_id}`) ?? null,
+      previous_special_total: previousTotals.get(`${section.classSection.id}:${student.student_id}`) ?? null,
     })) : students };
   });
 
@@ -4262,43 +4195,32 @@ router.post('/exams/:id/timetable/publish', requirePermission('exams.manage'), a
   const published = req.body?.published !== false;
 
   if (!published) {
-    const unpublishResult = await sql.begin(async (tx) => {
+    const { exam, jobId } = await sql.begin(async tx => {
+      const [before] = await tx`SELECT id, name, academic_year_id, status, timetable_published, timetable_published_at,
+          timetable_version, timetable_published_version FROM exams
+        WHERE id = ${id} AND school_id = ${req.schoolId} AND deleted_at IS NULL FOR UPDATE`;
+      if (!before) throw Object.assign(new Error('Exam not found'), { status: 404 });
+      if (!before.timetable_published) return { exam: before };
+      const jobId = await queueTimetableCancellation(tx, req.schoolId, before, true);
       const [exam] = await tx`
-        SELECT id, timetable_version FROM exams
-        WHERE id = ${id} AND school_id = ${req.schoolId} AND deleted_at IS NULL
-        FOR UPDATE
-      `;
-      if (!exam) {
-        const err = new Error('Exam not found');
-        err.status = 404;
-        throw err;
-      }
-
-      const [updated] = await tx`
-        UPDATE exams
-        SET timetable_published = FALSE,
-            timetable_published_at = NULL,
-            timetable_version = timetable_version + 1
+        UPDATE exams SET timetable_published = FALSE, timetable_published_at = NULL, timetable_version = timetable_version + 1
         WHERE id = ${id} AND school_id = ${req.schoolId}
         RETURNING id, name, timetable_published, timetable_published_at, timetable_version, timetable_published_version
       `;
-      return updated;
+      return { exam, jobId };
     });
-
     await removeExamCalendarEvents(req.schoolId, id);
-
+    const count = await dispatchTimetableAlert(jobId);
     res.set('Cache-Control', 'no-store');
     return sendSuccess(res, req.schoolId, {
-      message: 'Exam timetable unpublished',
-      exam: unpublishResult,
-      notified: false,
+      message: 'Exam timetable unpublished', exam, notified: Boolean(jobId), recipient_count: count,
     });
   }
 
   // Transactionally validate and commit the published state
-  const { updatedExam, papers, shouldNotify, isAlreadyPublished } = await sql.begin(async (tx) => {
+  const { updatedExam, jobId, isAlreadyPublished } = await sql.begin(async (tx) => {
     const [exam] = await tx`
-      SELECT id, name, academic_year_id, timetable_published, timetable_published_at, timetable_version, timetable_published_version
+      SELECT id, name, academic_year_id, status, timetable_published, timetable_published_at, timetable_version, timetable_published_version
       FROM exams
       WHERE id = ${id} AND school_id = ${req.schoolId} AND deleted_at IS NULL
       FOR UPDATE
@@ -4309,8 +4231,10 @@ router.post('/exams/:id/timetable/publish', requirePermission('exams.manage'), a
       throw err;
     }
 
+    if (exam.status === 'cancelled') throw Object.assign(new Error('Cannot publish a cancelled exam'), { status: 409 });
+
     const papers = await tx`
-      SELECT id, subject_id, class_id, class_section_id, exam_date, start_time, end_time, syllabus
+      SELECT id, exam_date
       FROM exam_subjects
       WHERE exam_id = ${id} AND school_id = ${req.schoolId} AND deleted_at IS NULL
     `;
@@ -4331,7 +4255,7 @@ router.post('/exams/:id/timetable/publish', requirePermission('exams.manage'), a
     const alreadyPublished = Boolean(exam.timetable_published && publishedVersion === currentVersion);
 
     if (alreadyPublished) {
-      return { updatedExam: exam, papers, shouldNotify: false, isAlreadyPublished: true };
+      return { updatedExam: exam, isAlreadyPublished: true };
     }
 
     const [updated] = await tx`
@@ -4343,21 +4267,13 @@ router.post('/exams/:id/timetable/publish', requirePermission('exams.manage'), a
       RETURNING id, name, academic_year_id, timetable_published, timetable_published_at, timetable_version, timetable_published_version
     `;
 
-    return { updatedExam: updated, papers, shouldNotify: true, isAlreadyPublished: false };
+    const jobId = await queueTimetablePublication(tx, req.schoolId, updated);
+    return { updatedExam: updated, jobId, isAlreadyPublished: false };
   });
 
-  // Post-commit operations (strictly only executed if transaction committed):
-  // 1. Sync papers to academic calendar without sending calendar notifications
-  await syncExamPapersToCalendar(req.schoolId, id, papers, { notify: false });
-
-  // 2. Dispatch exactly 1 consolidated notification per recipient for new published version
-  let recipientCount = 0;
-  if (shouldNotify) {
-    const notifyRes = await notifyPublishedTimetableUsers(req.schoolId, updatedExam, {
-      version: updatedExam.timetable_published_version,
-    });
-    recipientCount = notifyRes.recipientCount;
-  }
+  // Only a committed timetable revision can send a consolidated notice.
+  const recipientCount = await dispatchTimetableAlert(jobId);
+  await syncExamPapersToCalendar(req.schoolId, id);
 
   res.set('Cache-Control', 'no-store');
   return sendSuccess(res, req.schoolId, {
@@ -4365,7 +4281,7 @@ router.post('/exams/:id/timetable/publish', requirePermission('exams.manage'), a
       ? 'Exam timetable is already published'
       : 'Exam timetable published',
     exam: updatedExam,
-    notified: shouldNotify,
+    notified: Boolean(jobId),
     recipient_count: recipientCount,
   });
 }));

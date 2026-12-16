@@ -85,6 +85,10 @@ const curriculumRuntimeMigrations = [
 ];
 
 async function applyCompatibilityRelease(db) {
+  await applyNamedSqlMigration(db, '20260924_exam_timetable_publish_governance.sql', 2026092401, { once: true });
+  await applyNamedSqlMigration(db, '20261216_exam_timetable_alerts.sql', 2026121601, { once: true });
+  await applyNamedSqlMigration(db, '20261207_privacy_workflows.sql', 2026120701, { once: true });
+  await applyNamedSqlMigration(db, '20261207_whatsapp_pilot.sql', 2026120702, { once: true });
   await applyNamedSqlMigration(db, leavePartialDaysMigrationName, 4661118);
   await applyNamedSqlMigration(db, releaseModuleMigrationName, 4691122);
   await applyNamedSqlMigration(db, dcgdProgramContentMigrationName, 4671118);

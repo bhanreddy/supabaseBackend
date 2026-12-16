@@ -449,10 +449,10 @@ test('Accounts Special Exam portrait and workbook use matching marks, total CCE 
   const student = (name, subjects, rank) => ({ student_name: name, subjects, rank,
     complete_class_rank: rank == null ? null : rank + 3, ...classifyMarksResult(papers, subjects) });
   const section = { classSection: { class_name: '8', section_name: 'A' }, papers, students: [
-    student('Complete', [english, art], 1),
-    student('Absent', [{ ...english, is_absent: true }, art], 3),
-    student('Incomplete', [english], null),
-    student('Zero', [{ ...english, marks_obtained: 0 }, art], 3),
+    { ...student('Complete', [english, art], 1), previous_special_total: 104.75 },
+    { ...student('Absent', [{ ...english, is_absent: true }, art], 3), previous_special_total: 18 },
+    { ...student('Incomplete', [english], null), previous_special_total: 92 },
+    { ...student('Zero', [{ ...english, marks_obtained: 0 }, art], 3), previous_special_total: 17.75 },
     student('Unmarked', [], null),
     student('91% in every subject', [
       { ...english, marks_obtained: 91 },
@@ -466,30 +466,34 @@ test('Accounts Special Exam portrait and workbook use matching marks, total CCE 
   const rows = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '' });
   assert.deepEqual(rows[6].slice(4), [
     'Marks /100', 'GPA', 'Marks /25', 'GPA',
-    'Total Marks', 'Total Percentage', 'Total GPA', 'Pass/Fail Verdict', 'Class Rank', 'Complete Class Rank',
+    'Total Marks', 'Total Percentage', 'Total GPA', 'Pass/Fail Verdict', 'Class Rank', 'Complete Class Rank', 'Progress',
   ]);
-  assert.deepEqual(rows[7].slice(4), [90.25, 9, 17.75, 8, 108, 86.4, 8.5, 'Pass', 1, 4]);
-  assert.deepEqual(rows[8].slice(4), ['AB', 3, 17.75, 8, 17.75, 14.2, 5.5, 'Fail (Absent)', 3, 6]);
-  assert.deepEqual(rows[9].slice(4), [90.25, 9, '', '', 90.25, 90.25, '', 'Incomplete', '', '']);
+  assert.deepEqual(rows[7].slice(4), [90.25, 9, 17.75, 8, 108, 86.4, 8.5, 'Pass', 1, 4, 3.25]);
+  assert.deepEqual(rows[8].slice(4), ['AB', 3, 17.75, 8, 17.75, 14.2, 5.5, 'Fail (Absent)', 3, 6, -0.25]);
+  assert.deepEqual(rows[9].slice(4), [90.25, 9, '', '', 90.25, 90.25, '', 'Incomplete', '', '', '—']);
   assert.deepEqual(rows[10].slice(4, 6), [0, 3]);
+  assert.equal(rows[10].at(-1), 0);
   assert.deepEqual(rows[11].slice(4, 11), Array(7).fill(''));
-  assert.deepEqual(rows[12].slice(4), [91, 10, 22.75, 10, 113.75, 91, 10, 'Pass', 1, 4]);
+  assert.deepEqual(rows[12].slice(4), [91, 10, 22.75, 10, 113.75, 91, 10, 'Pass', 1, 4, '—']);
   assert.equal(sheet.J8.w, '86.40%');
   assert.equal(sheet.K8.w, '8.50');
   assert.equal(sheet.K13.w, '10.00');
-  assert.equal(sheet['!autofilter'].ref, 'A7:N13');
+  assert.equal(sheet['!autofilter'].ref, 'A7:O13');
   assert.deepEqual(sheet['!merges'].slice(-3), [
     { s: { r: 5, c: 4 }, e: { r: 5, c: 5 } },
     { s: { r: 5, c: 6 }, e: { r: 5, c: 7 } },
-    { s: { r: 5, c: 8 }, e: { r: 5, c: 13 } },
+    { s: { r: 5, c: 8 }, e: { r: 5, c: 14 } },
   ]);
   const report = buildSpecialMarksPrint({ exam, sections: [section] });
   assert.equal(report.page_count, 1);
   assert.equal(report.student_count, 6);
+  assert.match(report.html, /class="progress">Progress/);
+  assert.deepEqual([...report.html.matchAll(/<td class="progress">([^<]+)/g)].map(m => m[1]),
+    ['+3.25', '-0.25', '—', '0', '—', '—']);
   assert.equal(report.pdf_orientation, 'portrait');
   assert.match(report.html, /<th rowspan="2">S NO<\/th><th rowspan="2">NAME<\/th><th rowspan="2">SEC<\/th>\s*<th>ENG<\/th><th>Art<\/th><th>TOT<\/th>/);
   assert.match(report.html, /<tr class="maximum"><th>100<\/th><th>25<\/th><th>125<\/th>/);
-  assert.match(report.html, /<td class="mark">90\.25<\/td><td class="mark">17\.75<\/td><td class="total">108<\/td><td class="rank">1<\/td><td class="rank">4<\/td><td class="percentage outcome">86\.40%<\/td><td class="outcome">8\.50<\/td><td class="verdict outcome">Pass<\/td>/);
+  assert.match(report.html, /<td class="mark">90\.25<\/td><td class="mark">17\.75<\/td><td class="total">108<\/td><td class="progress">\+3\.25<\/td><td class="rank">1<\/td><td class="rank">4<\/td><td class="percentage outcome">86\.40%<\/td><td class="outcome">8\.50<\/td><td class="verdict outcome">Pass<\/td>/);
   assert.match(report.html, /<td class="total">113\.75<\/td>.*<td class="percentage outcome">91\.00%<\/td><td class="outcome">10\.00<\/td>/);
   assert.equal([...report.html.matchAll(/>GPA<\/th>/g)].length, 1);
   const staffBook = XLSX.read(buildClassMarksWorkbook({ ...section, exam: { exam_type: 'special' } }), { type: 'buffer' });

@@ -2,6 +2,8 @@ import sql from '../db.js';
 import logger from '../utils/logger.js';
 import { sendNotificationToUsers } from './notificationService.js';
 import { DAILY_DIARY_DIGEST_SCHEDULE } from './diaryNotificationPolicy.js';
+import { queueDiaryWhatsApp } from './whatsappService.js';
+import { pilotMode } from './whatsappProvider.js';
 
 export const DIARY_DIGEST_MESSAGE = Object.freeze({
   message: 'The latest diary is ready. Please check all subject updates.',
@@ -17,8 +19,8 @@ export const DIARY_DIGEST_MESSAGE = Object.freeze({
  * Include student logins used by families as well as linked guardian accounts,
  * matching the audience of the diary upload screens.
  */
-export async function getDailyDiaryDigestRecipients(timezone, cutoffHour, cutoffMinute, db = sql) {
-  return db`
+export async function getDailyDiaryDigestRecipients(timezone, cutoffHour, cutoffMinute, db = sql, includeStudents = false) {
+  const rows = await db`
     WITH digest_day AS (
       SELECT (now() AT TIME ZONE ${timezone})::date AS cutoff_date
     ), digest_window AS (
@@ -54,9 +56,9 @@ export async function getDailyDiaryDigestRecipients(timezone, cutoffHour, cutoff
         AND se.start_date <= dw.cutoff_date
         AND (se.end_date IS NULL OR se.end_date >= dw.cutoff_date)
     ), recipient_people AS (
-      SELECT school_id, person_id FROM updated_students
+      SELECT school_id, person_id, student_id FROM updated_students
       UNION
-      SELECT student.school_id, parent.person_id
+      SELECT student.school_id, parent.person_id, student.student_id
       FROM updated_students student
       JOIN student_parents sp
         ON sp.student_id = student.student_id
@@ -69,15 +71,17 @@ export async function getDailyDiaryDigestRecipients(timezone, cutoffHour, cutoff
        AND parent.school_id = student.school_id
        AND parent.deleted_at IS NULL
     )
-    SELECT DISTINCT recipient.school_id, u.id AS user_id
+    SELECT recipient.school_id, u.id AS user_id, ARRAY_AGG(DISTINCT recipient.student_id ORDER BY recipient.student_id) AS student_ids
     FROM recipient_people recipient
     JOIN users u
       ON u.person_id = recipient.person_id
      AND u.school_id = recipient.school_id
      AND u.account_status = 'active'
      AND u.deleted_at IS NULL
+    GROUP BY recipient.school_id, u.id
     ORDER BY recipient.school_id, u.id
   `;
+  return includeStudents ? rows : rows.map(({ school_id, user_id }) => ({ school_id, user_id }));
 }
 
 /**
@@ -92,7 +96,8 @@ export async function sendDailyDiaryDigests({
   db = sql,
   notify = sendNotificationToUsers,
 } = {}) {
-  const rows = await getDailyDiaryDigestRecipients(timezone, cutoffHour, cutoffMinute, db);
+  const includeStudents = Boolean(pilotMode());
+  const rows = await getDailyDiaryDigestRecipients(timezone, cutoffHour, cutoffMinute, db, includeStudents);
   const userIdsBySchool = new Map();
 
   for (const row of rows) {
@@ -111,6 +116,12 @@ export async function sendDailyDiaryDigests({
   for (const [schoolId, userIdSet] of userIdsBySchool) {
     const userIds = [...userIdSet];
     summary.parentsTargeted += userIds.length;
+    let queue;
+    if (includeStudents) {
+      const candidates = rows.filter((row) => row.school_id === schoolId)
+        .flatMap(({ user_id, student_ids }) => (student_ids || []).map((student_id) => ({ user_id, student_id })));
+      queue = queueDiaryWhatsApp({ schoolId, candidates }, db);
+    }
 
     try {
       const result = await notify(
@@ -128,6 +139,8 @@ export async function sendDailyDiaryDigests({
         { err: error, event: 'diary_digest_dispatch_failed', schoolId },
         'Daily diary digest failed for school',
       );
+    } finally {
+      await queue;
     }
   }
 

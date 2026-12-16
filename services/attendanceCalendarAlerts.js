@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { schoolToday, policyForDate, isHolidayEvent, dateKey } from './attendanceCalendarModel.js';
 import { attendanceCalendarSchema } from './attendanceCalendarSchema.js';
+import { examCalendarTime } from './calendarTime.js';
 
 export function nextCalendarAlertTime(now, timezone, start, end) {
   if (!start || !end) return now;
@@ -19,6 +20,8 @@ export function materiallyChangedCalendarEvent(event, old) {
 }
 /** true means enhanced delivery owns this event (including configured opt-outs). */
 export async function enqueueAttendanceCalendarAlert(db, schoolId, event, kind, oldEvent = null) {
+  // Linked papers are calendar projections. Only the exam-level queue sends alerts.
+  if (event.source_module === 'EXAM') return true;
   const [flag] = await db`SELECT value FROM school_settings WHERE school_id = ${schoolId} AND key = 'attendance_calendar_v2_enabled'`;
   if (flag?.value !== 'true' || (!isHolidayEvent(event) && !['EXAM', 'TEST'].includes(event.event_type))) return false;
   if (!(await attendanceCalendarSchema(db)).ready) return false;
@@ -57,7 +60,7 @@ export async function processAttendanceCalendarAlerts({ db, notify, resolveTarge
         const [current] = await tx`SELECT * FROM calendar_events WHERE id = ${row.event_id} AND school_id = ${row.school_id}`;
         const staleDetails = current && row.kind !== 'CANCELLED' && materiallyChangedCalendarEvent({ ...current,
           start_date: dateKey(current.start_date), end_date: dateKey(current.end_date) }, event);
-        if (!current || current.deleted_at || staleDetails || (row.kind === 'CANCELLED' ? current.status !== 'CANCELLED' : current.status !== 'PUBLISHED')) {
+        if (!current || current.source_module === 'EXAM' || current.deleted_at || staleDetails || (row.kind === 'CANCELLED' ? current.status !== 'CANCELLED' : current.status !== 'PUBLISHED')) {
           await tx`UPDATE attendance_calendar_alerts SET status = 'SKIPPED' WHERE id = ${row.id}`;
           return;
         }
@@ -73,14 +76,15 @@ export async function processAttendanceCalendarAlerts({ db, notify, resolveTarge
         if (due > new Date()) { await tx`UPDATE attendance_calendar_alerts SET due_at = ${due} WHERE id = ${row.id}`; return; }
         const type = row.kind === 'CANCELLED' ? 'CALENDAR_EVENT_CANCELLED' : row.kind === 'UPDATED' ? 'CALENDAR_EVENT_UPDATED' : isHolidayEvent(event) ? 'HOLIDAY_ANNOUNCED' : 'CALENDAR_EVENT_PUBLISHED';
         const targetIds = await resolveTargets(row.school_id, row.event_id, tx);
-        const preferenceTypes = event.source_module === 'EXAM' ? [type, 'EXAM_TIMETABLE_PUBLISHED'] : [type];
+        const preferenceTypes = [type];
         const optedOut = targetIds.length ? await tx`SELECT user_id FROM notification_preferences WHERE school_id = ${row.school_id}
           AND user_id = ANY(${targetIds}) AND event_type = ANY(${preferenceTypes}) AND channel = 'PUSH' AND is_enabled = false AND deleted_at IS NULL` : [];
         const blocked = new Set(optedOut.map(r => String(r.user_id)));
         const users = targetIds.filter(id => !blocked.has(String(id)));
-        const message = row.kind === 'CANCELLED' ? `${event.title} on ${event.start_date} has been cancelled.${event.cancellation_reason ? ` ${event.cancellation_reason}` : ''}`
-          : row.kind === 'UPDATED' ? `${event.title}: schedule or details changed. ${oldEvent?.start_date || ''} → ${event.start_date}${event.location ? ` · ${event.location}` : ''}.`
-            : `${event.title}: ${event.start_date}${event.end_date !== event.start_date ? ` — ${event.end_date}` : ''}${event.location ? ` · ${event.location}` : ''}.`;
+        const when = e => ['EXAM', 'TEST'].includes(e.event_type) ? examCalendarTime(e) : e.start_date;
+        const message = row.kind === 'CANCELLED' ? `${event.title} on ${when(event)} has been cancelled.${event.cancellation_reason ? ` ${event.cancellation_reason}` : ''}`
+          : row.kind === 'UPDATED' ? `${event.title}: schedule or details changed. ${oldEvent ? when(oldEvent) : ''} → ${when(event)}${event.location ? ` · ${event.location}` : ''}.`
+            : `${event.title}: ${when(event)}${event.end_date !== event.start_date ? ` — ${event.end_date}` : ''}${event.location ? ` · ${event.location}` : ''}.`;
         if (users.length) await notify(users, type, { title: event.title, message }, { schoolId: row.school_id,
           deepLink: `/Screen/calendar?eventId=${event.id}`, idempotencyKey: `calendar:${row.idempotency_key}` });
         await tx`UPDATE attendance_calendar_alerts SET status = 'SENT', sent_at = now() WHERE id = ${row.id}`;

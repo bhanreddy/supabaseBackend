@@ -53,7 +53,7 @@ test('daily diary recipient query includes family logins in the same day cutoff 
   assert.ok(captured.query.includes('>= dw.window_start'));
   assert.ok(captured.query.includes('< dw.window_end'));
   assert.ok(captured.query.includes('d.notification_sent_at IS NULL'));
-  assert.ok(captured.query.includes('SELECT school_id, person_id FROM updated_students'));
+  assert.ok(captured.query.includes('SELECT school_id, person_id, student_id FROM updated_students'));
   assert.ok(captured.query.includes('u.school_id = recipient.school_id'));
   assert.deepEqual(captured.values, [
     'Asia/Kolkata',

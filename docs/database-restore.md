@@ -5,7 +5,7 @@
 ## Safety Rules
 
 1. Restore first into a **temporary** PostgreSQL 17 database.
-2. Run `scripts/restore_test.js` validation.
+2. Run `scripts/restore_test.js` and the student erasure validation below.
 3. Production cutover requires explicit human approval and a maintenance window.
 4. The target URL must not contain `prod` / `production` / `simsapi` unless `ALLOW_PRODUCTION_RESTORE=1` is set by an operator who understands the risk.
 5. Single-school recovery must **not** overwrite the shared production database.
@@ -65,6 +65,24 @@ node scripts/restore_test.js --validate-only --target-db="${TEMP_DB_URL}"
 rm -f /tmp/schoolims-db.dump
 ```
 
+### Student erasure validation before opening a restored environment
+
+Keep the restored database isolated from application traffic until the existing validation and this check pass. For the final cutover, repeat the check against the cutover candidate using evidence captured after the last possible production purge.
+
+1. Confirm `SCHOOLIMS_PRIVACY_ENFORCE_ERASURE=true` is in effect and approved purges log `STUDENT_DATABASE_PURGED`. Reconcile older or out-of-band erasures against the incident's recovery evidence before proceeding. The event ledger covers purges recorded through the approved-request workflow.
+2. Obtain `PURGE_SOURCE_DATABASE_URL` for the authoritative live database from the approved secret route. Pause and drain purge-producing operations and record their latest allowed completion time in UTC. Keep them paused through capture and cutover, or take a fresh capture after a new pause. Use an isolated temporary target and a database account that can read the required tables without a row-security filter.
+3. Capture the manifest into access-restricted storage external to the backup and restored database. Record the emitted UTC capture time, count and SHA-256 in the incident record. The manifest contains pseudonymous school and student identifiers. Handle it and any failure report as restricted data. A prior export is usable when its independently recorded digest and capture time cover the recorded cutoff.
+
+```bash
+node scripts/verify_restore_erasure.mjs capture "${PURGE_MANIFEST_PATH}"
+
+RESTORE_TEST_DATABASE_URL="${TEMP_DB_URL}" RESTORE_TARGET_DISPOSABLE=true \
+  node scripts/verify_restore_erasure.mjs verify \
+  "${PURGE_MANIFEST_PATH}" "${INCIDENT_MANIFEST_SHA256}" "${INCIDENT_PURGE_CUTOFF_UTC}"
+```
+
+The check fails if evidence is absent, unverified, older than the cutoff, unreadable, or if a matching student row exists in `public.students`, including a soft-deleted row. On failure, keep the candidate isolated. Have the approved recovery team reconcile and reapply eligible erasures there, then rerun the validation with the authoritative manifest. The command only reads databases. Separately verify related records, auth identities, exported files, caches and processor copies using the incident recovery checklist.
+
 Destroy the temporary environment after review:
 
 ```bash
@@ -93,11 +111,11 @@ It does not start SchoolIMS API automatically. After validation, smoke-test a st
 Required confirmations before touching production:
 
 1. Incident owner names the backup_id to restore.
-2. Second operator confirms the backup checksum and restore-test report.
+2. Second operator confirms the backup checksum, restore-test report and student erasure validation against the current external manifest.
 3. Maintenance window is scheduled; writes are stopped.
 4. Layer 1 Supabase PITR is considered first if RPO allows it.
 5. A pre-restore snapshot/PITR restore point is recorded.
-6. Restore is applied only to the intended production database URL.
+6. Promote the verified candidate, or restore a fresh backup of that exact candidate to the intended production database. Keep traffic disabled while operators confirm the validated state was promoted.
 7. Post-restore smoke tests: auth, one tenant `school_id` query, Founder Console.
 
 There is no Founder Console button for this path.
@@ -132,6 +150,7 @@ Record the restore test outside production:
 - operator
 - temp database host
 - validation JSON from `restore_test.js`
+- erase-check result, manifest capture time, entry count, SHA-256 and approved purge cutoff
 - destroy confirmation
 
 Do not store the encryption key or database password in that record.

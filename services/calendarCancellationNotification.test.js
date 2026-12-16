@@ -25,6 +25,11 @@ async function db(strings, ...values) {
   if (query.includes('FROM notification_config')) return [];
   if (query.includes('u.id AS user_id')) return recipients.filter(({ user_id }) => values[0].includes(user_id));
   if (query.includes('INSERT INTO notification_events')) {
+    if (state.deliveredKeys && values[6]) {
+      assert.match(query, /WHERE NOT \?/);
+      if (state.deliveredKeys.has(values[1])) return [];
+      state.deliveredKeys.add(values[1]);
+    }
     return [{ id: `inbox-${values[4]}`, user_id: values[4] }];
   }
   if (query.includes('FROM user_devices ud')) {
@@ -73,6 +78,7 @@ beforeEach(() => {
   state.hasAudience = true;
   state.onTokenLookup = null;
   state.onSend = null;
+  state.deliveredKeys = null;
 });
 
 test('scheduled leave pushes and retries expire at the end of the slot', async (t) => {
@@ -97,6 +103,28 @@ test('scheduled leave pushes and retries expire at the end of the slot', async (
   for (const message of state.messages) {
     assert.equal(message.apns.headers['apns-expiration'], String(dispatchDeadline / 1000));
   }
+});
+
+test('one-shot exam messages do not repeat banners when retried after an inbox commit', async () => {
+  state.deliveredKeys = new Set();
+  const send = () => sendNotificationToUsers(recipients.map(r => r.user_id), 'EXAM_TIMETABLE_REMINDER',
+    { title: 'Special 2', message: '1 Feb 2099 · Math (9:30 AM–12:30 PM) IST' },
+    { schoolId, idempotencyKey: 'exam_timetable_reminder:exam:2099-02-01', deliverOnce: true });
+  await send();
+  await send();
+  assert.equal(state.messages.length, 2);
+  assert.match(state.messages[0].notification.title, /tomorrow/);
+  assert.match(state.messages[1].notification.title, /రేపు/);
+  assert.ok(state.messages.every(m => m.notification.body.endsWith(' IST')));
+});
+
+test('timed calendar exam cancellation shows IST across the UTC date boundary', async () => {
+  await notifyEventCancelled(schoolId, {
+    event_type: 'EXAM', id: 'timed', title: 'Science', start_date: '2026-10-02',
+    start_datetime: '2026-10-01T20:00:00Z', end_datetime: '2026-10-01T22:00:00Z',
+  });
+  assert.equal(state.messages.length, 2);
+  assert.match(state.messages[0].notification.body, /2 Oct 2026, 1:30 AM–3:30 AM IST/);
 });
 
 test('scheduled leave delivery does not start FCM sends if token lookup runs past the slot', async (t) => {

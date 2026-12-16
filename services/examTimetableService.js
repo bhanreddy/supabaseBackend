@@ -31,8 +31,8 @@ export class ExamTimetableError extends Error {
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/;
-const EXAM_WEEKDAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
-const WEEKDAY_BY_UTC_DAY = [null, 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+const DEFAULT_EXAM_WEEKDAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+const WEEKDAY_BY_UTC_DAY = ['sunday', ...DEFAULT_EXAM_WEEKDAYS];
 
 function toUtcDate(isoDate) {
   return new Date(`${isoDate}T00:00:00Z`);
@@ -48,7 +48,7 @@ function toIsoDate(date) {
  */
 export function normalizeParams(raw = {}) {
   const includeSaturdays = raw.include_saturdays !== false;
-  const defaultWeekdays = includeSaturdays ? EXAM_WEEKDAYS : EXAM_WEEKDAYS.slice(0, 5);
+  const defaultWeekdays = includeSaturdays ? DEFAULT_EXAM_WEEKDAYS : DEFAULT_EXAM_WEEKDAYS.slice(0, 5);
   const requestedWeekdays = Array.isArray(raw.allowed_weekdays)
     ? [...new Set(raw.allowed_weekdays.map((day) => String(day).toLowerCase()))]
     : defaultWeekdays;
@@ -118,9 +118,9 @@ export function normalizeParams(raw = {}) {
   }
   if (
     p.allowed_weekdays.length === 0 ||
-    p.allowed_weekdays.some((day) => !EXAM_WEEKDAYS.includes(day))
+    p.allowed_weekdays.some((day) => !WEEKDAY_BY_UTC_DAY.includes(day))
   ) {
-    throw new ExamTimetableError('Select at least one valid exam weekday (Monday–Saturday)');
+    throw new ExamTimetableError('Select at least one valid exam day (Monday–Sunday)');
   }
   // Keep the legacy flag accurate for older readers of timetable_params.
   p.include_saturdays = p.allowed_weekdays.includes('saturday');
@@ -443,7 +443,7 @@ export async function getTeacherExamSchedule({ schoolId, staffId, db = sql }) {
 
 /**
  * Working exam days inside [startDate, endDate]:
- * skips Sundays always, Saturdays optionally, plus any excluded dates; then
+ * uses the selected weekdays (Sundays are opt-in), skips excluded dates, then
  * keeps every (gapDays+1)-th remaining day so papers are spaced out.
  * Pure function — unit tested in tests/examTimetable.test.js.
  */
@@ -461,8 +461,8 @@ export function buildExamDates({
     Array.isArray(allowedWeekdays) && allowedWeekdays.length > 0
       ? allowedWeekdays
       : includeSaturdays
-        ? EXAM_WEEKDAYS
-        : EXAM_WEEKDAYS.slice(0, 5)
+        ? DEFAULT_EXAM_WEEKDAYS
+        : DEFAULT_EXAM_WEEKDAYS.slice(0, 5)
   );
   const working = [];
   const end = toUtcDate(endDate);

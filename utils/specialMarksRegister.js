@@ -8,6 +8,7 @@ const summaryColumns = [
   { key: 'verdict', sub: 'Pass/Fail Verdict', width: 19 },
   { key: 'section_rank', sub: 'Class Rank', width: 12 },
   { key: 'complete_rank', sub: 'Complete Class Rank', width: 21 },
+  { key: 'progress', sub: 'Progress', width: 14, format: '"+"0.00;-0.00;0' },
 ];
 
 /** Shared Special Exam columns and values for the Excel and PDF exports. */
@@ -37,11 +38,15 @@ export function buildSpecialMarksRegister(papers, students) {
       const sum = scored.reduce((total, subject) => total + points.get(String(subject.exam_subject_id)), 0);
       gpa = Math.round(sum * 100 / scored.length) / 100;
     }
+    const previous = student.previous_special_total;
+    const progress = totals.is_complete && Number.isFinite(previous)
+      ? (Math.round(totals.total_obtained * 100) - Math.round(previous * 100)) / 100
+      : '—';
     return {
       examMaximum: totals.exam_total_max,
       paperCells,
       summaryCells: [totals.total_obtained ?? '', totals.percentage ?? '', gpa, student.result_status || '',
-        student.rank ?? '', student.complete_class_rank ?? ''],
+        student.rank ?? '', student.complete_class_rank ?? '', progress],
     };
   });
   return { paperColumnGroups, summaryColumns, rows };
