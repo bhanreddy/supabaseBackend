@@ -1,3 +1,6 @@
+import { schoolDate } from './academicScope.js';
+import { calendarTimezone } from './calendarTime.js';
+import { formatInTimeZone } from 'date-fns-tz';
 import sql from '../db.js';
 import { formatYMD, getWeekdayName } from './workingDayResolver.js';
 import AcademicAnalyticsService from './academicAnalyticsService.js';
@@ -20,7 +23,9 @@ class AcademicProgressService {
    */
   static async getTodayExecution({ schoolId, teacherId, date, time }) {
     const numericSchoolId = Number(schoolId);
-    const targetDate = date ? formatYMD(date) : formatYMD(new Date());
+    const zone = await calendarTimezone(sql, numericSchoolId);
+    const now = new Date();
+    const targetDate = date ? formatYMD(date) : formatInTimeZone(now, zone, 'yyyy-MM-dd');
     const dayOfWeek = getWeekdayName(targetDate);
 
     // 1. Check if teacher is assigned to any timetable slots today (as regular teacher or substitute)
@@ -114,7 +119,7 @@ class AcademicProgressService {
     }
 
     // Determine current/next slot based on time
-    const nowTime = time || new Date().toTimeString().slice(0, 5); // "HH:MM"
+    const nowTime = time || formatInTimeZone(now, zone, 'HH:mm'); // "HH:MM"
     let activeSlot = allTodaySlots.find(s => nowTime >= s.start_time.slice(0, 5) && nowTime <= s.end_time.slice(0, 5));
     if (!activeSlot) {
       // Find the upcoming slot today, or default to the first slot
@@ -293,7 +298,7 @@ class AcademicProgressService {
     source = 'ACADEMIC_APP'
   }) {
     const numericSchoolId = Number(schoolId);
-    const eventDate = date ? formatYMD(date) : formatYMD(new Date());
+    const eventDate = date ? formatYMD(date) : await schoolDate(sql, numericSchoolId);
 
     const [plan] = await sql`
       SELECT class_id, section_id, subject_id
@@ -305,11 +310,11 @@ class AcademicProgressService {
     const [item] = await sql`
       SELECT id, planned_periods, actual_periods_consumed, sequence
       FROM academic_plan_items
-      WHERE id = ${planItemId} AND academic_plan_id = ${planId} AND school_id = ${numericSchoolId}
+      WHERE id = ${planItemId} AND academic_plan_id = ${planId} AND school_id = ${numericSchoolId} AND deleted_at IS NULL
     `;
     if (!item) throw new Error('Academic Plan Item not found');
 
-    const effectivePct = status === 'COMPLETED' ? 100.0 : (completionPercentage || (status === 'PARTIALLY_COMPLETED' ? 50.0 : 0.0));
+    const effectivePct = status === 'COMPLETED' ? 100.0 : (completionPercentage ?? (status === 'PARTIALLY_COMPLETED' ? 50.0 : 0.0));
 
     return sql.begin(async (tx) => {
       // 1. Insert immutable execution event

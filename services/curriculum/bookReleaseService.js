@@ -1,3 +1,4 @@
+import { validateBookLinks } from './pageLinks.js';
 import {z} from 'zod';
 import {QuestionSchema} from './resourceRevisionService.js';
 import {validatePrintGeometry} from './printPreflight.js';
@@ -64,9 +65,14 @@ export async function sealBookArtifacts(tx,versionId,selected,objectEvidence,{dr
   const books=await tx`SELECT * FROM public.curriculum_books WHERE curriculum_version_id=${versionId} ORDER BY stable_book_id FOR UPDATE`;
   if(!books.length)throw fail(422,'CURRICULUM_RELEASE_PREFLIGHT_FAILED','A book publication requires centrally saved books');
   const documents=new Map(selected.map(item=>[item.chapter.id,item.row])),covered=new Set(),bookEntries=[],assetPins=new Map(),questionPins=new Map();
+  const releaseCodes = new Set();
   for(const book of books){
     const document=parseArtifact(BookDocumentSchema,book.document);
     if(checksumOf(book.document)!==book.checksum)throw fail(422,'BOOK_CHECKSUM_INVALID','Stored book metadata checksum is inconsistent');
+    const pageChapters = await validateBookLinks(tx, book.id, document, releaseCodes);
+    const [offering] = pageChapters ? await tx`SELECT standard_grade_level,canonical_subject_code
+      FROM curriculum_offerings WHERE id=${book.offering_id} AND curriculum_version_id=${versionId}` : [];
+    if (pageChapters && !offering) throw fail(422,'BOOK_OFFERING_MISSING','Check the grade and subject of this book');
     const dimensions=document.settings.dimensions;
     if(!dimensions||![dimensions.widthPt,dimensions.heightPt].every(n=>Number.isFinite(n)&&n>0))throw fail(422,'PRINT_GEOMETRY_INVALID','Set valid book page dimensions before publication');
     const layouts=[],pages=new Set();
@@ -86,7 +92,7 @@ export async function sealBookArtifacts(tx,versionId,selected,objectEvidence,{dr
     if(!dryRun)await tx`INSERT INTO public.curriculum_release_books(curriculum_version_id,book_id,revision,checksum) VALUES(${versionId},${book.id},${book.revision},${book.checksum})`;
     if(!dryRun)for(const pin of layouts)await tx`INSERT INTO public.curriculum_release_layouts(curriculum_version_id,book_id,master_chapter_id,layout_revision_id,checksum)
       VALUES(${versionId},${book.id},${pin.chapter_id},${pin.layout_revision_id},${pin.checksum})`;
-    bookEntries.push({book_id:book.id,stable_book_id:book.stable_book_id,revision:book.revision,checksum:book.checksum,book_schema_version:document.bookSchemaVersion,layouts});
+    bookEntries.push({...(pageChapters ? {page_chapters:pageChapters,offering} : {}),book_id:book.id,stable_book_id:book.stable_book_id,revision:book.revision,checksum:book.checksum,book_schema_version:document.bookSchemaVersion,layouts});
   }
   if(selected.some(item=>!covered.has(item.chapter.id)))throw fail(422,'BOOK_CHAPTER_UNASSIGNED','Every published chapter must appear in a centrally saved book');
   for(const pin of questionPins.values()){

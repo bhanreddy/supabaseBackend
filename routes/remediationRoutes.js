@@ -1,5 +1,5 @@
 import express from 'express';
-import { requireAuth } from '../middleware/auth.js';
+import { requireAuth, requireAnyPermission } from '../middleware/auth.js';
 import { curriculumRequestIdMiddleware, sendCurriculumSuccess, sendCurriculumError } from '../middleware/curriculumEnvelope.js';
 import { curriculumTenantGuard } from '../middleware/curriculumTenantGuard.js';
 
@@ -7,6 +7,7 @@ import { curriculumTenantGuard } from '../middleware/curriculumTenantGuard.js';
 import PrerequisiteGraphService from '../services/remediation/prerequisiteGraphService.js';
 import RemediationDecisionEngine from '../services/remediation/remediationDecisionEngine.js';
 import RemediationRecommendationService from '../services/remediation/remediationRecommendationService.js';
+import { integrityReport } from '../services/remediation/integrityReport.js';
 import RemediationLifecycleService from '../services/remediation/remediationLifecycleService.js';
 
 const router = express.Router();
@@ -28,9 +29,13 @@ const handle = (fn) => async (req, res, next) => {
 // ════════════════════════════════════════════════════════════════════
 // 1. EVALUATE COMPETENCY & GENERATE RECOMMENDATION (POST /evaluate)
 // ════════════════════════════════════════════════════════════════════
-router.post('/evaluate', handle(async (req, res) => {
+const canReview = requireAnyPermission(['academics.manage', 'academic_planner.progress']);
+router.post('/evaluate', canReview, handle(async (req, res) => {
   const schoolId = req.schoolId;
-  const { student_id, competency_id, mastery_input } = req.body;
+  const { student_id, competency_id } = req.body;
+  if ('mastery_input' in req.body) {
+    return sendCurriculumError(res, 422, 'SERVER_EVIDENCE_REQUIRED', 'Use recorded school evidence for evaluation.');
+  }
 
   if (!student_id || !competency_id) {
     return sendCurriculumError(res, 400, 'MISSING_PARAMETERS', 'student_id and competency_id are required');
@@ -40,8 +45,7 @@ router.post('/evaluate', handle(async (req, res) => {
     schoolId,
     studentId: student_id,
     targetCompetencyId: competency_id,
-    masteryInput: mastery_input || null,
-    actorId: req.user?.id || null
+    actorId: req.userId || null
   });
 
   return sendCurriculumSuccess(res, result, 200, {
@@ -70,6 +74,12 @@ router.get('/student/:studentId', handle(async (req, res) => {
 // ════════════════════════════════════════════════════════════════════
 // 3. GET RECOMMENDATION DETAILS (GET /:id)
 // ════════════════════════════════════════════════════════════════════
+router.get('/integrity-report', requireAnyPermission(['academics.manage', 'admin.manage']), handle(async (req, res) => {
+  res.setHeader('Cache-Control', 'private, no-store');
+  const report = await integrityReport({ schoolId: req.schoolId, limit: req.query.limit, offset: req.query.offset });
+  return sendCurriculumSuccess(res, report);
+}));
+
 router.get('/:id', handle(async (req, res) => {
   const schoolId = req.schoolId;
   const { id } = req.params;
@@ -89,7 +99,7 @@ router.get('/:id', handle(async (req, res) => {
 // ════════════════════════════════════════════════════════════════════
 // 4. TEACHER APPROVE RECOMMENDATION (POST /:id/approve)
 // ════════════════════════════════════════════════════════════════════
-router.post('/:id/approve', handle(async (req, res) => {
+router.post('/:id/approve', canReview, handle(async (req, res) => {
   const schoolId = req.schoolId;
   const { id } = req.params;
   const { notes } = req.body || {};
@@ -97,7 +107,7 @@ router.post('/:id/approve', handle(async (req, res) => {
   const result = await RemediationLifecycleService.approveRecommendation({
     schoolId,
     recommendationId: id,
-    teacherId: req.user?.id || null,
+    teacherId: req.userId || null,
     notes: notes || null
   });
 
@@ -171,7 +181,7 @@ router.post('/:id/cancel', handle(async (req, res) => {
   const cancelled = await RemediationLifecycleService.cancelRecommendation({
     schoolId,
     recommendationId: id,
-    actorId: req.user?.id || null,
+    actorId: req.userId || null,
     reason: reason || 'Cancelled by teacher'
   });
 
@@ -204,7 +214,7 @@ router.post('/prerequisites', handle(async (req, res) => {
     dependencyWeight: dependency_weight,
     dependencyType: dependency_type,
     priority,
-    createdBy: req.user?.id || null
+    createdBy: req.userId || null
   });
 
   return sendCurriculumSuccess(res, prereq, 201);

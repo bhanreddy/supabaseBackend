@@ -2499,6 +2499,7 @@ router.get('/:id/results', requireAuth, async (req, res) => {
         COALESCE(
           json_agg(
             json_build_object(
+              'paperId', es.id,
               'subject', sub.name,
               'subjectCode', sub.code,
               'assessmentSchema', es.assessment_schema,
@@ -2564,14 +2565,15 @@ router.get('/:id/results', requireAuth, async (req, res) => {
         const isAbsent = Boolean(sm.is_absent);
         let obtained = null;
         if (hasMarks) {
-          obtained = isAbsent ? 0 : Number(sm.obtained);
+          obtained = isAbsent ? 0 : sm.obtained == null ? null : Number(sm.obtained);
         }
         return {
+          paperId: sm.paperId,
           subject: sm.subject,
           subjectCode: sm.subjectCode || null,
           assessmentSchema: sm.assessmentSchema || 'consolidated',
           maxMarks: Number(sm.maxMarks),
-          passingMarks: Number(sm.passingMarks),
+          passingMarks: Number(sm.passingMarks ?? Math.ceil(Number(sm.maxMarks) * 0.35)),
           consolidatedMaxMarks: Number(sm.consolidatedMaxMarks || sm.maxMarks || 0),
           componentMaximums: {
             participation: Number(sm.componentMaximums?.participation || 10),

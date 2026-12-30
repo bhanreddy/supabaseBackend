@@ -1,3 +1,5 @@
+import sql from '../../db.js';
+import MasteryThresholdService from './masteryThresholdService.js';
 import PrerequisiteGraphService from './prerequisiteGraphService.js';
 import REMEDIATION_RULES from '../../config/remediationRules.js';
 
@@ -20,7 +22,7 @@ class RootGapDetectionService {
     schoolId,
     studentId,
     targetCompetencyId,
-    studentMasteryMap = null
+    studentMasteryMap = null, db = sql
   }) {
     const numericSchoolId = Number(schoolId);
 
@@ -28,7 +30,7 @@ class RootGapDetectionService {
     const tree = await PrerequisiteGraphService.getPrerequisiteTree({
       schoolId: numericSchoolId,
       competencyId: targetCompetencyId,
-      maxDepth: REMEDIATION_RULES.maxPrerequisiteTraversalDepth
+      db, maxDepth: REMEDIATION_RULES.maxPrerequisiteTraversalDepth
     });
 
     if (!tree || tree.length === 0) {
@@ -36,28 +38,36 @@ class RootGapDetectionService {
         has_blocking_prerequisites: false,
         blocking_prerequisites: [],
         root_gap: null,
-        all_prerequisite_gaps: []
+        unknown_prerequisites: [], all_prerequisite_gaps: []
       };
     }
 
     // 2. Resolve student mastery map if not supplied
     const masteryLookup = studentMasteryMap || await this.loadStudentMasteryMap({
       schoolId: numericSchoolId,
-      studentId
+      studentId, db
     });
 
     // 3. Traverse tree and identify all gaps
     const allGaps = [];
     const directBlockers = [];
+    const unknown = [];
 
     const inspectNode = (node, isDirect = false) => {
       const studentProfile = masteryLookup.get(node.competency_id) || masteryLookup.get(node.code) || null;
-      const currentMastery = studentProfile ? Number(studentProfile.mastery_score) : 0;
-      const confidence = studentProfile ? Number(studentProfile.confidence_score || 0.8) : 0.8;
-      const requiredMastery = Number(node.required_mastery_score || REMEDIATION_RULES.prerequisiteBlockingThreshold);
-
-      const isGap = currentMastery < requiredMastery;
+      const profile = MasteryThresholdService.normalizeInput({
+        ...studentProfile, student_id: studentId, school_id: numericSchoolId, competency_id: node.competency_id
+      }, { confidenceInPercent: !studentMasteryMap });
+      const check = MasteryThresholdService.checkEvidenceSufficiency(profile);
+      const currentMastery = profile.mastery_score;
+      const confidence = profile.confidence_score;
+      const requiredMastery = Number(node.required_mastery_score ?? REMEDIATION_RULES.prerequisiteBlockingThreshold);
+      const isGap = check.sufficient && currentMastery < requiredMastery;
       const isBlocking = isGap && node.dependency_type === 'HARD';
+      if (!check.sufficient && node.dependency_type === 'HARD') {
+        unknown.push({ competency_id: node.competency_id, name: node.name, reason: check.reason,
+          evidence_count: profile.evidence_count, confidence_score: confidence, mastery_score: currentMastery });
+      }
 
       const gapRecord = {
         competency_id: node.competency_id,
@@ -66,12 +76,13 @@ class RootGapDetectionService {
         category: node.category,
         current_mastery: currentMastery,
         required_mastery: requiredMastery,
-        mastery_deficit: Math.max(0, Math.round((requiredMastery - currentMastery) * 100) / 100),
+        mastery_deficit: !check.sufficient ? null : Math.max(0, Math.round((requiredMastery - currentMastery) * 100) / 100),
         depth: node.depth,
         dependency_type: node.dependency_type,
         dependency_weight: Number(node.dependency_weight || 1.0),
         priority: node.priority,
         confidence_score: confidence,
+        evidence_count: profile.evidence_count,
         is_direct: isDirect,
         is_blocking: isBlocking,
         child_blockers_count: 0
@@ -115,15 +126,6 @@ class RootGapDetectionService {
       inspectNode(direct, true);
     }
 
-    if (allGaps.length === 0) {
-      return {
-        has_blocking_prerequisites: false,
-        blocking_prerequisites: [],
-        root_gap: null,
-        all_prerequisite_gaps: []
-      };
-    }
-
     // Filter only blocking gaps (HARD dependencies)
     const blockingGaps = allGaps.filter(g => g.is_blocking);
 
@@ -132,7 +134,7 @@ class RootGapDetectionService {
         has_blocking_prerequisites: false,
         blocking_prerequisites: [],
         root_gap: null,
-        all_prerequisite_gaps: allGaps
+        unknown_prerequisites: unknown, all_prerequisite_gaps: allGaps
       };
     }
 
@@ -158,18 +160,18 @@ class RootGapDetectionService {
       has_blocking_prerequisites: true,
       blocking_prerequisites: directBlockers,
       root_gap: rootGap,
-      all_prerequisite_gaps: blockingGaps
+      unknown_prerequisites: unknown, all_prerequisite_gaps: blockingGaps
     };
   }
 
   /**
    * Helper to load all student mastery records into an in-memory Map for O(1) lookups.
    */
-  static async loadStudentMasteryMap({ schoolId, studentId }) {
-    const rows = await sql`
+  static async loadStudentMasteryMap({ schoolId, studentId, db = sql }) {
+    const rows = await db`
       SELECT scm.*, c.code AS comp_code, c.name AS comp_name
       FROM public.student_competency_mastery scm
-      LEFT JOIN public.competencies c ON c.id = scm.competency_uuid
+      LEFT JOIN public.competencies c ON c.id = scm.competency_uuid AND c.school_id = scm.school_id
       WHERE scm.school_id = ${Number(schoolId)}
         AND scm.student_id = ${studentId}
     `;

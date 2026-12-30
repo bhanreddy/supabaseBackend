@@ -95,6 +95,16 @@ router.post('/versions/:versionId/books',requireCurriculumPermission(CURRICULUM_
 router.get('/books/:bookId',requireCurriculumPermission(CURRICULUM_PERMISSIONS.read),async(req,res)=>{
   try{return res.json({success:true,data:await books.load(req.params.bookId)});}catch(error){return sendError(res,error);}
 });
+const PageLinksSchema = z.strictObject({mapping:z.record(z.string(),z.unknown()), base:BaseSchema});
+for (const [method, suffix] of [['post','/validate'], ['put','']]) {
+  router[method](`/books/:bookId/page-links${suffix}`, requireCurriculumPermission(CURRICULUM_PERMISSIONS.author), async (req,res) => {
+    try {
+      const data = await books.pageLinks({...parseBody(PageLinksSchema,req.body), bookId:req.params.bookId,
+        ...actor(req), dryRun:method === 'post', idempotencyKey:keyFor(req)});
+      return res.json({success:true,data});
+    } catch (error) { return sendError(res,error); }
+  });
+}
 router.put('/books/:bookId',requireCurriculumPermission(CURRICULUM_PERMISSIONS.author),async(req,res)=>{
   try{return res.json({success:true,data:await books.save({...parseBody(BookSaveSchema,req.body),bookId:req.params.bookId,...actor(req),idempotencyKey:keyFor(req)})});}catch(error){return sendError(res,error);}
 });

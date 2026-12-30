@@ -5,25 +5,31 @@ const ASSESSMENT_CONFIG=JSON.parse(readFileSync(new URL('./assessmentConfig.json
 if(ASSESSMENT_CONFIG.version!==VERSION)throw new Error('Fluency configuration version mismatch');
 
 export function createFluencyService(sql, { publishedChapter, clock = () => Date.now() } = {}) {
-  async function access(scope) {
+  async function access(scope, requireFluency = true) {
     const {schoolId,ownerId,studentId} = scope;
     const [row] = await sql`SELECT s.id,c.name AS class_name,c.code AS class_code,se.academic_year_id,
       EXISTS(SELECT 1 FROM parents p JOIN student_parents sp ON sp.parent_id=p.id AND sp.deleted_at IS NULL
-        WHERE p.person_id=u.person_id AND p.school_id=${schoolId} AND p.deleted_at IS NULL AND sp.student_id=s.id) AS guardian
+        WHERE p.person_id=u.person_id AND p.school_id=${schoolId} AND p.deleted_at IS NULL
+        AND sp.student_id=s.id AND sp.school_id=s.school_id
+        AND (sp.valid_from IS NULL OR sp.valid_from<=CURRENT_DATE)
+        AND (sp.valid_to IS NULL OR sp.valid_to>=CURRENT_DATE)) AS guardian
       FROM students s JOIN users u ON u.id=${ownerId} AND u.school_id=s.school_id AND u.deleted_at IS NULL
       JOIN student_enrollments se ON se.student_id=s.id AND se.school_id=s.school_id AND se.status='active' AND se.deleted_at IS NULL
         AND se.start_date<=CURRENT_DATE AND (se.end_date IS NULL OR se.end_date>=CURRENT_DATE)
       JOIN academic_years y ON y.id=se.academic_year_id AND y.school_id=s.school_id AND y.deleted_at IS NULL AND CURRENT_DATE BETWEEN y.start_date AND y.end_date
       JOIN class_sections cs ON cs.id=se.class_section_id AND cs.school_id=s.school_id AND cs.academic_year_id=se.academic_year_id AND cs.deleted_at IS NULL
       JOIN classes c ON c.id=cs.class_id AND c.school_id=s.school_id AND c.deleted_at IS NULL
-      WHERE s.school_id=${schoolId} AND s.id=${studentId} AND s.deleted_at IS NULL
+      WHERE s.school_id=${schoolId} AND s.id=${studentId} AND s.deleted_at IS NULL AND s.status_id=1
       AND (s.person_id=u.person_id OR EXISTS(SELECT 1 FROM parents p JOIN student_parents sp ON sp.parent_id=p.id AND sp.deleted_at IS NULL
-        WHERE p.person_id=u.person_id AND p.school_id=${schoolId} AND p.deleted_at IS NULL AND sp.student_id=s.id)) LIMIT 1`;
+        WHERE p.person_id=u.person_id AND p.school_id=${schoolId} AND p.deleted_at IS NULL
+        AND sp.student_id=s.id AND sp.school_id=s.school_id
+        AND (sp.valid_from IS NULL OR sp.valid_from<=CURRENT_DATE)
+        AND (sp.valid_to IS NULL OR sp.valid_to>=CURRENT_DATE))) LIMIT 1`;
     if (!row) throw fail(403,'CHILD_ACCESS_DENIED','This child is not accessible to this account');
     const grade = gradeOf(row.class_code) ?? gradeOf(row.class_name);
     if (!grade) throw fail(422,'UNSUPPORTED_GRADE','Fluency supports Nursery through Class 5');
     const [enabled] = await sql`SELECT enabled FROM school_feature_flags WHERE school_id=${schoolId} AND role='student' AND feature_key='fluency_improver' LIMIT 1`;
-    if (enabled?.enabled !== true) throw fail(403,'FEATURE_DISABLED','Fluency practice is not enabled for this school');
+    if (requireFluency && enabled?.enabled !== true) throw fail(403,'FEATURE_DISABLED','Fluency practice is not enabled for this school');
     return {...row, grade};
   }
   async function passages(scope, chapterId) {
@@ -85,15 +91,7 @@ export function createFluencyService(sql, { publishedChapter, clock = () => Date
             AND student_id=${scope.studentId} AND id=${result.consentId} AND revoked_at IS NULL FOR SHARE`;
           if (!consent) throw fail(403,'CONSENT_REQUIRED','Current parental microphone consent required');
         }
-        const digest=hash(result);
-        const [inserted]=await tx`INSERT INTO fluency_sessions(school_id,owner_id,student_id,client_session_id,payload_hash,result)
-          VALUES(${scope.schoolId},${scope.ownerId},${scope.studentId},${result.clientSessionId},${digest},${tx.json(result)})
-          ON CONFLICT DO NOTHING RETURNING client_session_id,created_at`;
-        const [row]=inserted ? [inserted] : await tx`SELECT client_session_id,created_at,payload_hash,deleted_at FROM fluency_sessions
-          WHERE school_id=${scope.schoolId} AND owner_id=${scope.ownerId} AND student_id=${scope.studentId} AND client_session_id=${result.clientSessionId}`;
-        if (row.deleted_at) throw fail(410,'SESSION_DELETED','Deleted sessions cannot be replayed');
-        if (!inserted && row.payload_hash!==digest) throw fail(409,'IDEMPOTENCY_CONFLICT','Session ID already has a different result');
-        return {...row,payload_hash:undefined,clientReported:true};
+        return savePractice(tx,scope,result);
       });
     },
     async history(scope, before, limit=20) {
@@ -136,4 +134,16 @@ export function createFluencyService(sql, { publishedChapter, clock = () => Date
         ON CONFLICT(school_id,owner_id,student_id,id) DO UPDATE SET text_content=NULL,deleted_at=now(),updated_at=now()`;
     },
   };
+}
+
+export async function savePractice(tx,scope,result) {
+  const digest=hash(result);
+  const [inserted]=await tx`INSERT INTO fluency_sessions(school_id,owner_id,student_id,client_session_id,payload_hash,result)
+    VALUES(${scope.schoolId},${scope.ownerId},${scope.studentId},${result.clientSessionId},${digest},${tx.json(result)})
+    ON CONFLICT DO NOTHING RETURNING client_session_id,created_at`;
+  const [row]=inserted ? [inserted] : await tx`SELECT client_session_id,created_at,payload_hash,deleted_at FROM fluency_sessions
+    WHERE school_id=${scope.schoolId} AND owner_id=${scope.ownerId} AND student_id=${scope.studentId} AND client_session_id=${result.clientSessionId}`;
+  if (row.deleted_at) throw fail(410,'SESSION_DELETED','Deleted sessions cannot be replayed');
+  if (!inserted && row.payload_hash!==digest) throw fail(409,'IDEMPOTENCY_CONFLICT','Session ID already has a different result');
+  return {...row,payload_hash:undefined,clientReported:true};
 }

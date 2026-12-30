@@ -23,9 +23,9 @@ async function fixture() {
   await db.exec(`CREATE ROLE anon;CREATE ROLE authenticated;CREATE ROLE service_role;
     CREATE TABLE schools(id integer PRIMARY KEY);INSERT INTO schools VALUES(1),(2);
     CREATE TABLE users(id uuid PRIMARY KEY,school_id integer,person_id uuid,deleted_at timestamptz);
-    CREATE TABLE students(id uuid PRIMARY KEY,school_id integer,person_id uuid,deleted_at timestamptz);
+    CREATE TABLE students(id uuid PRIMARY KEY,school_id integer,person_id uuid,deleted_at timestamptz,status_id int DEFAULT 1);
     CREATE TABLE parents(id uuid PRIMARY KEY,school_id integer,person_id uuid,deleted_at timestamptz);
-    CREATE TABLE student_parents(parent_id uuid,student_id uuid,deleted_at timestamptz);
+    CREATE TABLE student_parents(parent_id uuid,student_id uuid,deleted_at timestamptz,school_id int DEFAULT 1,valid_from date,valid_to date);
     CREATE TABLE classes(id uuid PRIMARY KEY,school_id integer,name text,code text,deleted_at timestamptz);
     CREATE TABLE academic_years(id uuid PRIMARY KEY,school_id integer,start_date date,end_date date,deleted_at timestamptz);
     CREATE TABLE class_sections(id uuid PRIMARY KEY,school_id integer,class_id uuid,academic_year_id uuid,deleted_at timestamptz);
@@ -34,7 +34,7 @@ async function fixture() {
     INSERT INTO users VALUES('${uuid(1)}',1,'${uuid(11)}',NULL),('${uuid(2)}',1,'${uuid(12)}',NULL),('${uuid(3)}',2,'${uuid(13)}',NULL);
     INSERT INTO students VALUES('${uuid(4)}',1,'${uuid(14)}',NULL),('${uuid(5)}',2,'${uuid(15)}',NULL);
     INSERT INTO parents VALUES('${uuid(6)}',1,'${uuid(11)}',NULL),('${uuid(7)}',2,'${uuid(13)}',NULL);
-    INSERT INTO student_parents VALUES('${uuid(6)}','${uuid(4)}',NULL),('${uuid(7)}','${uuid(5)}',NULL);
+    INSERT INTO student_parents VALUES('${uuid(6)}','${uuid(4)}',NULL,1),('${uuid(7)}','${uuid(5)}',NULL,2);
     INSERT INTO classes VALUES('${uuid(8)}',1,'Class 3','C3',NULL),('${uuid(9)}',2,'Class 3','C3',NULL);
     INSERT INTO academic_years VALUES('${uuid(20)}',1,CURRENT_DATE-180,CURRENT_DATE+180,NULL),('${uuid(21)}',2,CURRENT_DATE-180,CURRENT_DATE+180,NULL);
     INSERT INTO class_sections VALUES('${uuid(18)}',1,'${uuid(8)}','${uuid(20)}',NULL),('${uuid(19)}',2,'${uuid(9)}','${uuid(21)}',NULL);
@@ -89,6 +89,7 @@ test('fluency migration and service enforce parent, tenant, feature, idempotency
 });
 test('session input excludes content/audio and unsupported automatic claims',()=>{
   assert.equal(sessionSchema.safeParse(session).success,true);
+  assert.equal(sessionSchema.safeParse({...session,capabilityProfile:'nexy-tap'}).success,false);
   assert.equal(sessionSchema.safeParse({...session,audio:'base64'}).success,false);
   assert.equal(sessionSchema.safeParse({...session,transcript:'private'}).success,false);
   assert.equal(sessionSchema.safeParse({...session,metrics:{accuracy:session.metrics.parentProgress}}).success,false);

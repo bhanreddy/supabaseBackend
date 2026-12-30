@@ -1,3 +1,4 @@
+import {createPageLinksRouter} from './pageLinksRoutes.js';
 import express from 'express';
 import sql from '../db.js';
 import { createCurriculumAuthoringService } from '../services/curriculum/curriculumAuthoringService.js';
@@ -12,6 +13,7 @@ const router = express.Router();
 const authoring = createCurriculumAuthoringService(sql);
 const assigned=createAssignedArtifactService(sql);
 router.use(requireAuth,curriculumTenantGuard);
+router.use('/page-links',createPageLinksRouter(sql));
 const scope=z.object({academicYearId:z.uuid(),versionId:z.uuid()});
 for(const [path,method,identifier] of [
   ['/versions/:versionId/manifest','manifest',{}],
@@ -24,6 +26,21 @@ for(const [path,method,identifier] of [
   if(!parsed.success)return res.status(422).json({success:false,code:'INVALID_REQUEST',error:'Provide valid resource identifiers and academic_year_id'});
   try{
     const data=await assigned[method]({...parsed.data,schoolId:Number(req.schoolId),teacherAuthorized:schoolTeacherAllowed(req.user)});
+    if (method==='manifest' && data.manifest.books?.some(book => book.page_chapters)) {
+      for (const book of data.manifest.books) {
+        if (book.page_chapters) {
+          delete book.page_chapters;
+          delete book.offering;
+        }
+      }
+      data.canonical_checksum=data.checksum;
+      data.checksum=checksumOf(data.manifest);
+    }
+    if (method==='book' && data.document.settings?.pageLinks) {
+      delete data.document.settings.pageLinks;
+      data.canonical_checksum=data.checksum;
+      data.checksum=checksumOf(data.document);
+    }
     res.setHeader('cache-control','private, no-store');return res.json({success:true,data});
   }catch(error){return res.status(error.statusCode||500).json({success:false,code:error.code||'PUBLISHED_ARTIFACT_LOOKUP_FAILED',error:error.statusCode?error.message:'Published artifact lookup failed'});}
 });

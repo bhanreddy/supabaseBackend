@@ -12,6 +12,7 @@ import AcademicRiskService from '../services/academicRiskService.js';
 import AcademicRecoveryService from '../services/academicRecoveryService.js';
 import AcademicImportService from '../services/academicImportService.js';
 import AcademicAIService from '../services/academicAIService.js';
+import { denied, schoolDate, requirePlanTeacher } from '../services/academicScope.js';
 import StaffAcademicsService from '../services/staffAcademicsService.js';
 import sql from '../db.js';
 import { isStudentPortalRequest, resolveStudentId } from '../utils/studentPortal.js';
@@ -82,15 +83,23 @@ router.use(asyncHandler(async (req, res, next) => {
  * GET /api/v1/academics/context
  * Bootstrap contract: Resolves authenticated staff member's academic context in School 1.
  */
+const staffContext = req => StaffAcademicsService.getContext({
+  schoolId: req.schoolId, userId: req.user.internal_id, personId: req.user.person_id,
+  roles: req.user.roles || [], permissions: req.user.permissions || []
+});
+
+async function staffSelection(req) {
+  const context = await staffContext(req);
+  const q = req.query;
+  if (q.staff_id && q.staff_id !== context.staffId) throw denied();
+  const assignment = context.assignments.find(a =>
+    a.classId === q.class_id && a.sectionId === q.section_id && a.subjectId === q.subject_id);
+  if (!assignment) throw denied();
+  return { ...assignment, academicYearId: context.academicYear.id, staffId: context.staffId, schoolId: req.schoolId };
+}
+
 router.get('/context', requireAuth, asyncHandler(async (req, res) => {
-  const context = await StaffAcademicsService.getContext({
-    schoolId: req.schoolId,
-    userId: req.user.internal_id || req.user.id,
-    personId: req.user.person_id,
-    roles: req.user.roles || [],
-    permissions: req.user.permissions || []
-  });
-  return sendSuccess(res, req.schoolId, context);
+  return sendSuccess(res, req.schoolId, await staffContext(req));
 }));
 
 /**
@@ -99,30 +108,9 @@ router.get('/context', requireAuth, asyncHandler(async (req, res) => {
  * authoritative progress (planned vs actual), this week's schedule & recovery alerts.
  */
 router.get('/staff/overview', requireAuth, asyncHandler(async (req, res) => {
-  const { class_id, section_id, subject_id, date, staff_id } = req.query;
-
-  // Resolve staff ID
-  let targetStaffId = staff_id;
-  if (!targetStaffId && req.user.person_id) {
-    const [staffRow] = await sql`
-      SELECT id FROM staff
-      WHERE person_id = ${req.user.person_id}
-        AND school_id = ${req.schoolId}
-        AND deleted_at IS NULL
-      LIMIT 1
-    `;
-    targetStaffId = staffRow?.id;
-  }
-
   const overview = await StaffAcademicsService.getOverview({
-    schoolId: req.schoolId,
-    staffId: targetStaffId,
-    classId: class_id,
-    sectionId: section_id,
-    subjectId: subject_id,
-    date
+    ...await staffSelection(req), date: req.query.date
   });
-
   return sendSuccess(res, req.schoolId, overview);
 }));
 
@@ -132,15 +120,9 @@ router.get('/staff/overview', requireAuth, asyncHandler(async (req, res) => {
  * with learning objectives, competencies, activities, resources, and assessments.
  */
 router.get('/curriculum/effective', requireAuth, asyncHandler(async (req, res) => {
-  const { curriculum_id, curriculum_version_id, class_id, subject_id, section_id } = req.query;
-  const effective = await StaffAcademicsService.getEffectiveCurriculum({
-    schoolId: req.schoolId,
-    curriculumId: curriculum_id,
-    curriculumVersionId: curriculum_version_id,
-    classId: class_id,
-    subjectId: subject_id,
-    sectionId: section_id
-  });
+  const selection = await staffSelection(req);
+  if (!selection.curriculumId || (req.query.curriculum_id && req.query.curriculum_id !== selection.curriculumId)) throw denied();
+  const effective = await StaffAcademicsService.getEffectiveCurriculum(selection);
   return sendSuccess(res, req.schoolId, effective);
 }));
 
@@ -685,15 +667,26 @@ router.post('/plans/:id/progress', requireAuth, requireAnyPermission(PLANNER_PRO
     teacherId = staffRow?.id || null;
   }
 
+  let eventDate = date;
+  if (source === 'OFFLINE_SYNC' && req.body.client_timestamp) {
+    const timestamp = new Date(req.body.client_timestamp);
+    if (!Number.isFinite(timestamp.getTime())) return sendError(res, 422, 'Invalid progress timestamp');
+    eventDate = await schoolDate(sql, req.schoolId, timestamp);
+  }
+  if (!isAdminRole(req)) {
+    if (!teacherId || source === 'MANAGEMENT_OVERRIDE') throw denied();
+    eventDate ||= await schoolDate(sql, req.schoolId);
+    await requirePlanTeacher(sql, req.schoolId, req.params.id, teacherId, eventDate);
+  }
   const event = await AcademicProgressService.recordProgress({
     schoolId: req.schoolId,
     planId: req.params.id,
     planItemId: plan_item_id,
     teacherId,
-    date,
+    date: eventDate,
     status,
     completionPercentage: completion_percentage,
-    periodsConsumed: periods_consumed || 1.0,
+    periodsConsumed: periods_consumed ?? 1.0,
     notes,
     source: source || 'ACADEMIC_APP'
   });
@@ -812,6 +805,8 @@ router.post('/risks/:id/resolve', requireAuth, requireAnyPermission(PLANNER_RECO
  * Catch-up and remediation recommendations for an academic plan
  */
 router.get('/plans/:id/recovery', requireAuth, asyncHandler(async (req, res) => {
+  const context = await staffContext(req);
+  if (!context.assignments.some(a => a.academicPlanId === req.params.id)) throw denied();
   const recovery = await StaffAcademicsService.getPlanRecovery({
     schoolId: req.schoolId,
     planId: req.params.id

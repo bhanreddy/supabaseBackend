@@ -1,0 +1,37 @@
+[
+  {
+    "environment": "proof",
+    "grade": "1",
+    "edition": "v1",
+    "book_id": "AG1-C01-B02",
+    "chapter_id": "AG1-C01-B02-U01",
+    "chapter": "The New Red Bicycle",
+    "placement_id": "AG1-C01-B02-U01-D08-line1",
+    "anchor": "AG1-C01-B02-U01-D08",
+    "revision": 1,
+    "locator": "Worksheet 8 · page-8 · sentence 1",
+    "goal": "Read the description in three groups of words.",
+    "mode": "sentence",
+    "text": "Aarav wears a sturdy safety helmet on his head.",
+    "units": [
+      {
+        "text": "Aarav wears ",
+        "turn": "child"
+      },
+      {
+        "text": "a sturdy safety helmet ",
+        "turn": "child"
+      },
+      {
+        "text": "on his head.",
+        "turn": "child"
+      }
+    ],
+    "focus": [
+      "sturdy",
+      "helmet"
+    ],
+    "spokenForms": {},
+    "narration": null
+  }
+]

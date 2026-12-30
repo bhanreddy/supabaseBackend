@@ -22,7 +22,9 @@ import logger from './utils/logger.js';
 if (!config.isProduction) {
     process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
 }
-import { identifyUser } from './middleware/auth.js';
+import { identifyUser, requireAuth } from './middleware/auth.js';
+import { curriculumTenantGuard } from './middleware/curriculumTenantGuard.js';
+import { createTextbookClassroomRouter } from './routes/textbookClassroomRoutes.js';
 import { resolveActiveContext } from './middleware/activeContext.js';
 import { resolveStaffPortalAccess } from './middleware/staffPortalAccess.js';
 import { requireSchoolId } from './middleware/schoolId.js';
@@ -241,6 +243,7 @@ if (copilotEnabled) {
         return next(err);
     });
 }
+app.use('/api/v1/omr', express.json({ limit: '12mb' }));
 app.use(express.json({ limit: config.bodyLimit }));
 
 // Student Learning Journey Prototype Static Web App (Public Preview)
@@ -249,6 +252,7 @@ if (prototypeEnabled) {
 }
 
 // Auth & Audit Middleware (Global)
+app.get('/q/:code', smartLanding);
 app.use(identifyUser);
 app.use(resolveActiveContext);
 app.use(resolveStaffPortalAccess);
@@ -289,7 +293,7 @@ import hostelRouter from './routes/hostelRoutes.js';
 import eventsRouter from './routes/eventsRoutes.js';
 import calendarRouter from './routes/calendarRoutes.js';
 import lmsRouter from './routes/lmsRoutes.js';
-import { adminMediaRouter, mediaRouter } from './routes/mediaRoutes.js';
+import { adminMediaRouter, mediaRouter, smartLanding } from './routes/mediaRoutes.js';
 import adminRouter from './routes/adminRoutes.js';
 import actionCenterRouter from './routes/actionCenterRoutes.js';
 import auditExplorerRouter from './routes/auditExplorerRoutes.js';
@@ -555,6 +559,7 @@ if (releaseModules.has('curriculum_v2')) {
     app.use('/api/v1/curriculum/authoring', curriculumAuthoringRouter);
 }
 app.use('/api/v1/media', mediaRouter);
+app.use('/api/v1/curriculum', createTextbookClassroomRouter(sql,{guards:[requireAuth,curriculumTenantGuard]}));
 app.use('/api/v1/curriculum/published', curriculumPublishedReadRouter);
 app.use('/api/v1/fluency', fluencyRouter);
 app.use('/api/v1/curriculum/analytics', curriculumAnalyticsRouter);

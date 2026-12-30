@@ -65,8 +65,11 @@ export async function verifyAuthoringCatalog(db) {
       JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relname=${table} AND k.contype='f'`;
     if(table!=='curriculum_platform_outbox'&&!foreign.count)throw new Error(`Missing foreign keys on ${table}`);
   }
-  for (const match of sources.matchAll(/CREATE\s+(?:CONSTRAINT\s+)?TRIGGER\s+(\w+)\s+(?:BEFORE|AFTER)[\s\S]*?\bON\s+public\.(\w+)/gi)) {
-    const [,name,table]=match;
+  // A dynamic trigger name on public.%I must not consume the next statement's
+  // ON clause. Check its concrete SmartQR targets separately.
+  const immutableTargets=['smartqr_quarantine','smartqr_slots','smartqr_books','smartqr_anchors','smartqr_audit','smartqr_releases','smartqr_approvals'];
+  const checks = [...sources.matchAll(/CREATE\s+(?:CONSTRAINT\s+)?TRIGGER\s+(\w+)\s+(?:BEFORE|AFTER)[^;]*?\bON\s+public\.(\w+)/gi)];
+  for (const [,name,table] of [...checks,...immutableTargets.map(t=>['','immutable',t])]) {
     const [trigger] = await db`SELECT t.tgenabled FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace
       WHERE t.tgname=${name} AND c.relname=${table} AND n.nspname='public' AND NOT t.tgisinternal`;
     if (!trigger || !['O','A'].includes(trigger.tgenabled)) throw new Error(`Missing or disabled curriculum trigger ${name}`);

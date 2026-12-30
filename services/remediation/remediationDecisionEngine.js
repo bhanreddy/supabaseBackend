@@ -25,17 +25,20 @@ class RemediationDecisionEngine {
     studentId,
     targetCompetencyId,
     masteryInput = null,
-    studentMasteryMap = null
+    studentMasteryMap = null, db = sql
   }) {
     const numericSchoolId = Number(schoolId);
 
     // 1. Fetch or normalize target competency mastery input
     let rawInput = masteryInput;
     if (!rawInput) {
-      const [profile] = await sql`
+      const [student] = await db`SELECT id FROM students WHERE school_id=${numericSchoolId}
+        AND id=${studentId} AND deleted_at IS NULL`;
+      if (!student) throw Object.assign(new Error('Student not found'), {statusCode:404,code:'STUDENT_NOT_FOUND'});
+      const [profile] = await db`
         SELECT scm.*, c.name AS competency_name, c.code AS competency_code
         FROM public.student_competency_mastery scm
-        JOIN public.competencies c ON c.id = scm.competency_uuid
+        JOIN public.competencies c ON c.id = scm.competency_uuid AND c.school_id = scm.school_id AND c.deleted_at IS NULL
         WHERE scm.school_id = ${numericSchoolId}
           AND scm.student_id = ${studentId}
           AND scm.competency_uuid = ${targetCompetencyId}
@@ -43,9 +46,9 @@ class RemediationDecisionEngine {
 
       if (!profile) {
         // Fallback: check if competency exists
-        const [comp] = await sql`
+        const [comp] = await db`
           SELECT id, code, name FROM public.competencies
-          WHERE id = ${targetCompetencyId} AND school_id = ${numericSchoolId}
+          WHERE id = ${targetCompetencyId} AND school_id = ${numericSchoolId} AND deleted_at IS NULL
         `;
         if (!comp) {
           const err = new Error(`Competency ${targetCompetencyId} not found for school ${numericSchoolId}`);
@@ -61,18 +64,18 @@ class RemediationDecisionEngine {
           competency_id: comp.id,
           competency_code: comp.code,
           competency_name: comp.name,
-          mastery_score: 0,
+          mastery_score: null,
           confidence_score: 0,
           evidence_count: 0,
-          recent_score: 0,
-          historical_score: 0
+          recent_score: null,
+          historical_score: null
         };
       } else {
         rawInput = profile;
       }
     }
 
-    const input = MasteryThresholdService.normalizeInput(rawInput);
+    const input = MasteryThresholdService.normalizeInput(rawInput, { confidenceInPercent: !masteryInput });
 
     // 2. Evidence Sufficiency Gate (Phase 5)
     const sufficiency = MasteryThresholdService.checkEvidenceSufficiency(input);
@@ -83,6 +86,9 @@ class RemediationDecisionEngine {
         target_competency_name: input.competency_name,
         target_competency_code: input.competency_code,
         target_mastery_score: input.mastery_score,
+        evidence_count: input.evidence_count,
+        confidence_score: input.confidence_score,
+        unknown_prerequisites: [],
         mastery_state: 'UNKNOWN',
         decision: REMEDIATION_RULES.decisions.DIAGNOSTIC_REQUIRED,
         severity: 'MEDIUM',
@@ -103,7 +109,7 @@ class RemediationDecisionEngine {
       schoolId: numericSchoolId,
       studentId: input.student_id,
       targetCompetencyId: input.competency_id,
-      studentMasteryMap
+      studentMasteryMap, db
     });
 
     // 5. Apply Deterministic Decision Logic (Phase 8)
@@ -139,6 +145,12 @@ class RemediationDecisionEngine {
         `The system identified ${root.name} as a blocking prerequisite (${root.current_mastery}% mastery vs ${root.required_mastery}% required at depth ${root.depth}). ` +
         `Remediating ${root.name} is required before progress on ${input.competency_name || 'the target'} can be sustained.`;
 
+    } else if (rootGapAnalysis.unknown_prerequisites.length) {
+      decision = REMEDIATION_RULES.decisions.DIAGNOSTIC_REQUIRED;
+      severity = 'MEDIUM';
+      reasonCodes = [...new Set(rootGapAnalysis.unknown_prerequisites.map(item => item.reason))];
+      recommendedSequence = REMEDIATION_RULES.recommendedSequences.DIAGNOSTIC_REQUIRED;
+      explainability = 'Check the unobserved prerequisite skills before assigning extra work.';
     } else {
       // Direct Remediation Path (No Blocking Prerequisites)
       if (input.mastery_score < REMEDIATION_RULES.thresholds.criticalGap) {
@@ -199,7 +211,12 @@ class RemediationDecisionEngine {
       target_competency_name: input.competency_name,
       target_competency_code: input.competency_code,
       target_mastery_score: input.mastery_score,
+      evidence_count: input.evidence_count,
+      confidence_score: input.confidence_score,
       mastery_state: targetState,
+      unknown_prerequisites: rootGapAnalysis.unknown_prerequisites,
+      diagnostic_competency_id: decision === REMEDIATION_RULES.decisions.DIAGNOSTIC_REQUIRED
+        ? rootGapAnalysis.unknown_prerequisites[0].competency_id : null,
       decision,
       severity,
       root_gap: rootGapAnalysis.root_gap ? {
@@ -210,6 +227,8 @@ class RemediationDecisionEngine {
         required_mastery: rootGapAnalysis.root_gap.required_mastery,
         mastery_deficit: rootGapAnalysis.root_gap.mastery_deficit,
         depth: rootGapAnalysis.root_gap.depth,
+        confidence_score: rootGapAnalysis.root_gap.confidence_score,
+        evidence_count: rootGapAnalysis.root_gap.evidence_count,
         priority_score: rootGapAnalysis.root_gap.priority_score
       } : null,
       blocking_prerequisites: rootGapAnalysis.blocking_prerequisites.map(b => ({
@@ -217,6 +236,8 @@ class RemediationDecisionEngine {
         code: b.code,
         name: b.name,
         mastery_score: b.current_mastery,
+        evidence_count: b.evidence_count,
+        confidence_score: b.confidence_score,
         required_mastery: b.required_mastery
       })),
       recommended_sequence: recommendedSequence,

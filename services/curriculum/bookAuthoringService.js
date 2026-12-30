@@ -1,3 +1,4 @@
+import { validateBookLinks } from './pageLinks.js';
 import { createCurriculumAuthoringService,resolvePlatformActor,writeAudit } from './curriculumAuthoringService.js';
 import { checksumOf } from './chapterFrameworkSchema.js';
 import { BookDocumentSchema,ChapterLayoutSchema,parseArtifact,verifyLayoutContent } from './bookLayoutSchema.js';
@@ -16,6 +17,7 @@ export function createBookAuthoringService(sql){
     const chapters=await tx`SELECT ch.id FROM public.curriculum_master_chapters ch JOIN public.curriculum_master_units u ON u.id=ch.unit_id
       WHERE u.offering_id=${book.offering_id} AND ch.id=ANY(${document.chapterIds}::uuid[])`;
     if(chapters.length!==document.chapterIds.length)throw fail(422,'BOOK_CHAPTER_NOT_IN_OFFERING','Every book chapter must belong to its grade/subject offering');
+    await validateBookLinks(tx, book.id, document, undefined, book.document?.settings?.pageLinks);
     const checksum=checksumOf(document),revision=book.revision+1;
     // Retain existing membership rows: layout history references them.
     await tx`WITH ordered AS (SELECT master_chapter_id,row_number() OVER(ORDER BY master_chapter_id)::int AS n
@@ -56,6 +58,26 @@ export function createBookAuthoringService(sql){
       if(!book)throw fail(404,'BOOK_NOT_FOUND','Book not found');
       return book;
     },
+    async pageLinks({bookId, mapping, base, actorId, requestId, idempotencyKey, dryRun = false}) {
+      const actor = await resolvePlatformActor(sql, actorId);
+      const book = await this.load(bookId);
+      return sql.begin(async tx => {
+        const receipt = dryRun ? null : await reserveReceipt(tx, actor.internalUserId,
+          'book.page-links', idempotencyKey, {bookId, mapping, base});
+        if (receipt?.replay) return receipt.replay;
+        await editableVersion(tx, book.curriculum_version_id);
+        const [locked] = await tx`SELECT * FROM public.curriculum_books WHERE id=${bookId} FOR UPDATE`;
+        requireBase(base, {revision:locked.revision, checksum:locked.checksum}, 'BOOK');
+        const document = {...locked.document, settings:{...locked.document.settings, pageLinks:mapping}};
+        const unchanged = checksumOf(document) === locked.checksum;
+        if (dryRun || unchanged) {
+          await validateBookLinks(tx, bookId, document, undefined, locked.document.settings.pageLinks);
+          if (dryRun) return {valid:true, pages:mapping.pages.length, activities:mapping.activities.length, skills:mapping.skills.length};
+          return receipt.finish({id:bookId, revision:locked.revision, checksum:locked.checksum, document});
+        }
+        return receipt.finish(await writeBook(tx, locked, document, actor, requestId));
+      });
+    },
     async save({bookId,document,base,actorId,requestId,idempotencyKey}){
       const actor=await resolvePlatformActor(sql,actorId),parsed=parseArtifact(BookDocumentSchema,document);
       const book=await this.load(bookId);
@@ -64,6 +86,8 @@ export function createBookAuthoringService(sql){
         await editableVersion(tx,book.curriculum_version_id);
         const [locked]=await tx`SELECT * FROM public.curriculum_books WHERE id=${bookId} FOR UPDATE`;
         requireBase(base,{revision:locked.revision,checksum:locked.checksum},'BOOK');
+        if (locked.document.settings.pageLinks && parsed.settings.pageLinks === undefined)
+          throw fail(409,'PAGE_LINKS_MISSING','Reload the textbook and preserve its existing page links');
         if(checksumOf(parsed)===locked.checksum)return receipt.finish({id:bookId,revision:locked.revision,checksum:locked.checksum,document:parsed});
         return receipt.finish(await writeBook(tx,locked,parsed,actor,requestId));
       });

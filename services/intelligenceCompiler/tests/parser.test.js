@@ -35,6 +35,49 @@ for (const [phrase, intent, locale, filters] of golden) {
   test(phrase, () => assert.deepEqual(compile(phrase, today), { ir: ir(intent, locale, filters) }));
 }
 
+test('paraphrases distinguish count from list and preserve explicitly placed dates and classes', () => {
+  for (const [phrase, intent, locale, filters] of [
+    ['Who missed school in grade 7 yesterday?', 'attendance.list_absent', 'en-IN', [{ grade: 7 }]],
+    ['For class 8A yesterday, how many kids did not turn up?', 'attendance.count_absent', 'en-IN', [{ grade: 8, section: 'A' }]],
+    ['Class 8A లో నిన్న ఎంతమంది పిల్లలు బడికి రాలేదు?', 'attendance.count_absent', 'te-IN', [{ grade: 8, section: 'A' }]],
+    ['बीते कल कक्षा 8 में कितने बच्चे स्कूल नहीं आए?', 'attendance.count_absent', 'hi-IN', [{ grade: 8 }]],
+  ]) assert.deepEqual(compile(phrase, today), { ir: ir(intent, locale, filters) }, phrase);
+  for (const phrase of ['How much did we collect in school fees yesterday?', 'What was the fee money that came in yesterday?']) {
+    const result = compile(phrase, today).ir;
+    assert.equal(result?.intent, 'fees.collection_summary', phrase);
+    assert.deepEqual(result.time_range, yesterday, phrase);
+  }
+});
+
+test('paraphrases reach expanded reports and defer ambiguous or incomplete input', () => {
+  for (const [question, intent] of [
+    ['Which notices are still live?', 'notices.status'],
+    ['How many certificates did we issue yesterday?', 'certificates.issued'],
+    ['Which classes have posted their diaries yesterday?', 'diary.coverage'],
+    ['What’s coming up on the school calendar?', 'calendar.upcoming'],
+    ['स्कूल में कौन से कार्यक्रम आने वाले हैं?', 'calendar.upcoming'],
+    ['పాఠశాలలో ఏ కార్యక్రమాలు రాబోతున్నాయి?', 'calendar.upcoming'],
+    ['How far along is the syllabus for class 4?', 'academics.syllabus_coverage'],
+    ['How many students submitted their assignments last week?', 'academics.assignment_completion'],
+    ['How are student interventions progressing for class 8A?', 'students.intervention_status'],
+  ]) assert.equal(compile(question, today).ir?.intent, intent, question);
+  assert.equal(compile('Which exam has missing marks?', today).code, 'exam_required');
+  const typo = compile('Which upcoming events are on the calender?', today);
+  assert.equal(typo.code, 'unsupported');
+  assert.equal(compile(typo.suggestion, today).ir?.intent, 'calendar.upcoming');
+  const unclear = compile('Who missed school in grade 7 today or yesterday?', today);
+  assert.equal(unclear.code, 'date_required');
+  assert.deepEqual(compile('yesterday', today, undefined, undefined, unclear.pending), {
+    ir: ir('attendance.list_absent', 'en-IN', [{ grade: 7 }]),
+  });
+  for (const question of [
+    'Which kids were not absent yesterday?',
+    'Who missed school in grade 7 and grade 8 yesterday?',
+    'How much did we collect in school fees yesterday for class 8A?',
+    'Delete the list of students who missed school yesterday',
+  ]) assert.equal(compile(question, today).code, 'unsupported', question);
+});
+
 test('natural Telugu and mixed questions keep the exact report, section and dates', () => {
   for (const phrase of ['ఈరోజు 7B లో ఎంతమంది రాలేదు?', 'ఈ రోజు ౭ బీ తరగతిలో ఎంతమంది రాలేదు?', 'ఈరోజు 7B క్లాస్ లో ఎన్ని పిల్లలు బడికి రాలేదు?']) {
     assert.deepEqual(compile(phrase, today), { ir: ir('attendance.count_absent', 'te-IN', [{ grade: 7, section: 'B' }], { from: today, to: today }) });

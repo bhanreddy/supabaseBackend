@@ -52,9 +52,9 @@ export async function getOmrExamAnalytics(schoolId, omrExamId) {
   const maxScore = scores[scores.length - 1];
   const medianScore = scores[Math.floor(scores.length / 2)];
 
-  const passingMarks = Number(omrExam.passing_marks) || 35;
+  const passingMarks = Number(omrExam.passing_marks ?? Math.ceil(Number(omrExam.max_marks)*0.35));
   const passingCount = scans.filter((s) => Number(s.total_score) >= passingMarks).length;
-  const passPercentage = Number(((passingCount / totalSheets) * 100).toFixed(1));
+  const passPercentage = Number(((passingCount / totalSheets) * 100).toFixed(2));
 
   // Score distribution buckets: [0-35, 36-50, 51-70, 71-85, 86-100]
   const scoreBuckets = {
@@ -101,21 +101,21 @@ export async function getOmrExamAnalytics(schoolId, omrExamId) {
     let correct = 0;
     let blank = 0;
     let multiple = 0;
-    const optionCounts = { A: 0, B: 0, C: 0, D: 0, E: 0 };
+    const optionCounts = { A: 0, B: 0, C: 0, D: 0, E: 0, T: 0, F: 0 };
 
     qAnswers.forEach((a) => {
       const opt = a.manual_override_option || a.detected_option;
       if (a.is_correct) correct++;
-      if (a.is_blank || opt === 'BLANK') blank++;
-      if (a.is_multiple || opt === 'MULTIPLE') multiple++;
+      if ((!a.manual_override_option && a.is_blank) || opt === 'BLANK') blank++;
+      if ((!a.manual_override_option && a.is_multiple) || opt === 'MULTIPLE') multiple++;
       if (optionCounts[opt] != null) {
         optionCounts[opt]++;
       }
     });
 
-    const correctPct = Number(((correct / (totalResp || 1)) * 100).toFixed(1));
-    const blankPct = Number(((blank / (totalResp || 1)) * 100).toFixed(1));
-    const multiplePct = Number(((multiple / (totalResp || 1)) * 100).toFixed(1));
+    const correctPct = Number(((correct / (totalResp || 1)) * 100).toFixed(2));
+    const blankPct = Number(((blank / (totalResp || 1)) * 100).toFixed(2));
+    const multiplePct = Number(((multiple / (totalResp || 1)) * 100).toFixed(2));
 
     // Empirical difficulty indicator: Easy (>75% correct), Moderate (45-75%), Challenging (<45%)
     let difficulty = 'Moderate';
@@ -126,7 +126,7 @@ export async function getOmrExamAnalytics(schoolId, omrExamId) {
     Object.keys(optionCounts).forEach((k) => {
       distribution[k] = {
         count: optionCounts[k],
-        percentage: Number(((optionCounts[k] / (totalResp || 1)) * 100).toFixed(1))
+        percentage: Number(((optionCounts[k] / (totalResp || 1)) * 100).toFixed(2))
       };
     });
 
@@ -147,6 +147,7 @@ export async function getOmrExamAnalytics(schoolId, omrExamId) {
     totalSheets,
     summary: {
       meanScore,
+      meanPercentage: Number((100 * sumScores / totalSheets / Number(omrExam.max_marks)).toFixed(2)),
       minScore,
       maxScore,
       medianScore,

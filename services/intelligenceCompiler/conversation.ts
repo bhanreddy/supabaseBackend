@@ -51,8 +51,9 @@ export async function getConversation(db: Database, actor: Actor, id: string, fo
 }
 
 export async function saveContext(db: Database, actor: Actor, id: string, ir: CanonicalQuery | PendingQuestion | null, messageId: string): Promise<void> {
+  // Bind serialized JSON as text so the PostgreSQL driver does not encode it again as a JSON string.
   await db.query(`
-    UPDATE sic_conversations SET state = $4::jsonb, updated_at = now(), expires_at = now() + interval '30 minutes',
+    UPDATE sic_conversations SET state = $4::text::jsonb, updated_at = now(), expires_at = now() + interval '30 minutes',
       last_message_id = $5, feedback = NULL, feedback_at = NULL
     WHERE school_id = $1 AND owner_id = $2 AND id = $3 AND expires_at > now()
   `, [actor.schoolId, actor.userId, id, ir ? JSON.stringify(conversationState.parse(ir)) : null, messageId]);

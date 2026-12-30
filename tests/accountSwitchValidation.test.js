@@ -4,21 +4,22 @@ import express from 'express';
 
 let contextRefreshes = 0;
 let contextBuilds = 0;
-let deviceConflict = null;
 let dbUser;
 const sql = async (strings) => {
   const query = strings.join('?');
   if (query.includes('FROM users u')) return dbUser ? [dbUser] : [];
   if (query.includes('FROM student_enrollments')) return [{ class_section_id: 'class-b' }];
+  if (query.includes('FROM staff_device_registrations')) {
+    return [{ id: 'registration-2', canonical_person_id: 'person-2', staff_id: 'staff-2' }];
+  }
   return [];
 };
-mock.module('../db.js', { defaultExport: sql, namedExports: { supabase: {}, supabaseAdmin: {}, createRequestAuthClient: () => ({}) } });
+const supabase = { auth: { signInWithPassword: async () => ({
+  data: { user: { id: 'user-1' }, session: { access_token: 'target-session', refresh_token: 'target-refresh' } },
+}) } };
+mock.module('../db.js', { defaultExport: sql, namedExports: { supabase, supabaseAdmin: {}, createRequestAuthClient: () => ({}) } });
 mock.module('../config/env.js', { defaultExport: { nodeEnv: 'test' } });
 
-mock.module('../services/staffDeviceService.js', { namedExports: {
-  enforceStaffDeviceProof: async () => true,
-  checkDeviceOwnershipConflict: async () => deviceConflict,
-} });
 mock.module('../services/accessContextService.js', { namedExports: {
   refreshUserAccessContexts: async () => { contextRefreshes += 1; }, buildContextsPayload: async () => { contextBuilds += 1; return { total: 1 }; },
   registerDeviceSession: async () => ({}), switchActiveContext: async () => ({}),
@@ -37,7 +38,7 @@ before(async () => {
   app.use(express.json());
   app.use((req, res, next) => {
     req.schoolId = 12;
-    req.user = req.headers.authorization ? { id: 'user-1', roles: ['student'], permissions: ['diary:view'] } : null;
+    req.user = req.headers.authorization ? { id: 'user-1', roles: [dbUser?.role_code], permissions: ['diary:view'] } : null;
     next();
   });
   app.use('/auth', authRoutes);
@@ -51,7 +52,6 @@ after(async () => { await new Promise((resolve) => server.close(resolve)); });
 beforeEach(() => {
   contextRefreshes = 0;
   contextBuilds = 0;
-  deviceConflict = null;
   dbUser = {
     user_id: 'user-1', school_id: 12, person_id: 'person-1',
     account_status: 'active', role_code: 'student', role_name: 'Student',
@@ -104,11 +104,32 @@ test('lightweight validation rejects missing accounts', async () => {
   assert.equal(result.status, 403);
   assert.equal(result.body.code, 'ACCOUNT_NOT_IN_SCHOOL');
 });
-test('lightweight validation retains staff device ownership enforcement', async () => {
-  dbUser.has_staff_profile = true;
-  deviceConflict = { conflict: true };
-  const result = await validate({ includePortalContexts: false });
-  assert.equal(result.status, 409);
-  assert.equal(result.body.code, 'DEVICE_OWNED_BY_ANOTHER_STAFF');
-  assert.equal(contextRefreshes, 0);
+function useStaffAccount() {
+  Object.assign(dbUser, {
+    id: 'user-1', role_code: 'staff', role_name: 'Staff', roles: ['staff'],
+    has_student_profile: false, has_staff_profile: true, staff_id: 'staff-1',
+  });
+}
+
+test('password login succeeds on a phone registered for another staff member’s attendance', async () => {
+  useStaffAccount();
+  const response = await fetch(`${baseUrl}/auth/login`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'x-device-id': 'install-1' },
+    body: JSON.stringify({ email: 'staff@example.com', password: 'test' }),
+  });
+  assert.equal(response.status, 200);
+  const { data } = await response.json();
+  assert.equal(data.user.staff_id, 'staff-1');
+  assert.equal(data.token, 'target-session');
 });
+
+for (const includePortalContexts of [true, false]) {
+  test(`staff validation on another staff member’s phone allows ${includePortalContexts ? 'login and restore' : 'switching'}`, async () => {
+    useStaffAccount();
+    const result = await validate({ includePortalContexts });
+    assert.equal(result.status, 200);
+    assert.equal(result.body.data.personId, 'person-1');
+    assert.equal(result.body.data.staffId, 'staff-1');
+    assert.equal(contextRefreshes, includePortalContexts ? 1 : 0);
+  });
+}

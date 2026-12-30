@@ -66,41 +66,51 @@ test('evaluateOverspeed fast-path returns immediately when speed is zero or null
   // Passing dummy DB that throws if any query is executed
   const failingDb = () => { throw new Error('DB should not be queried on zero speed'); };
 
-  const res1 = await evaluateOverspeed(1, 'bus-1', { speed: 0, recorded_at: new Date() }, failingDb);
+  const res1 = await evaluateOverspeed(1, 'bus-1', { trip_id: 'trip-1', accuracy: 5, speed: 0, recorded_at: new Date() }, failingDb);
   assert.equal(res1.checked, false);
   assert.equal(res1.reason, 'SPEED_ZERO_OR_NULL');
 
-  const res2 = await evaluateOverspeed(1, 'bus-1', { speed: null, recorded_at: new Date() }, failingDb);
+  const res2 = await evaluateOverspeed(1, 'bus-1', { trip_id: 'trip-1', accuracy: 5, speed: null, recorded_at: new Date() }, failingDb);
   assert.equal(res2.checked, false);
   assert.equal(res2.reason, 'SPEED_ZERO_OR_NULL');
 });
 
-test('triggerDriverSOS debounces rapid double-tap emergency triggers within 60s', async () => {
+test('driver SOS reuses an active or acknowledged incident for this school and vehicle', async t => {
   const { triggerDriverSOS } = await import('../services/transportSafetyService.js');
-
-  // Mock DB returning a recent active SOS incident
-  let recentSosChecked = false;
-  const mockDb = async (queryParts, ...params) => {
-    const queryStr = String(queryParts);
-    if (!recentSosChecked) {
-      recentSosChecked = true;
-      return [{ id: 'existing-sos-uuid', created_at: new Date() }];
-    }
-    return [{ name: 'Test School', contact_phone: '112', emergency_phone: '108' }];
-  };
-
-  const result = await triggerDriverSOS({
-    schoolId: 1,
-    busId: 'bus-1',
-    driverId: 'drv-1',
-    reason: 'PUNCTURE',
-    db: mockDb,
-  });
-
-  assert.equal(result.success, true);
-  assert.equal(result.debounced, true);
-  assert.equal(result.incidentId, 'existing-sos-uuid');
-  assert.ok(result.emergencyContacts.length >= 3);
+  const { readFile } = await import('node:fs/promises');
+  const { PGlite } = await import('@electric-sql/pglite');
+  const { sqlFor } = await import('./questionBank/fixture.js');
+  const pg = new PGlite();
+  t.after(() => pg.close());
+  const db = sqlFor(pg);
+  // The current conflict rule follows incident status, independent of elapsed time.
+  const migration = await readFile(new URL('../migrations/20260907_v418_batch2_security_fixes.sql', import.meta.url), 'utf8');
+  const index = migration.match(/CREATE UNIQUE INDEX IF NOT EXISTS uq_transport_active_vehicle_incident[^;]+;/)[0];
+  await pg.exec(`
+    CREATE TABLE buses(id text, school_id int, registration_no text, driver_id text, deleted_at timestamp, is_active boolean);
+    CREATE TABLE transport_routes(id text, bus_id text, school_id int, name text, deleted_at timestamp, is_active boolean);
+    CREATE TABLE staff(id text, school_id int, person_id text);
+    CREATE TABLE persons(id text, display_name text);
+    CREATE TABLE transport_safety_incidents(
+      id text, school_id int, vehicle_id text, route_id text, driver_id text, trip_id text, incident_type text,
+      start_latitude numeric, start_longitude numeric, threshold_value numeric, max_value numeric,
+      started_at timestamp, status text, metadata jsonb, created_at timestamp DEFAULT now()
+    );
+    ${index}
+    INSERT INTO buses VALUES ('bus-1',1,'Test bus','drv-1',null,true);
+    INSERT INTO transport_safety_incidents(id,school_id,vehicle_id,incident_type,status,created_at) VALUES
+      ('original',1,'bus-1','sos','active',now() - interval '5 minutes'),
+      ('other-school',2,'bus-1','sos','active',now());
+  `);
+  for (const status of ['active', 'acknowledged']) {
+    await db`UPDATE transport_safety_incidents SET status=${status} WHERE id='original'`;
+    const result = await triggerDriverSOS({schoolId: 1, busId: 'bus-1', driverId: 'drv-1', db});
+    assert.equal(result.success, true);
+    assert.equal(result.debounced, true);
+    assert.equal(result.incidentId, 'original');
+    assert.deepEqual(result.emergencyContacts, []);
+  }
+  assert.equal((await db`SELECT id FROM transport_safety_incidents WHERE school_id=1`).length, 1);
 });
 
 test('updateIncidentStatus rejects invalid status values', async () => {

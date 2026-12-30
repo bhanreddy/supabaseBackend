@@ -1,4 +1,5 @@
-import { tuitionCollectionPredicate } from '../services/feeLedgerRules.js';
+import { calendarTimezone } from '../services/calendarTime.js';
+import { tuitionCollectionPredicate, transportCollectionPredicate } from '../services/feeLedgerRules.js';
 import express from 'express';
 import { getArrearsTransactions, getArrearsCollectionSummary, getArrearsReceiptItems } from '../services/arrearsCollectionService.js';
 import sql from '../db.js';
@@ -558,6 +559,42 @@ router.delete('/structure/:id', requirePermission('fees.manage'), asyncHandler(a
 }));
 
 // ============== STUDENT FEES ==============
+
+// One active receipt per amount, including payments by other accountants.
+// Combined payments match their receipt total, never the individual ledger lines.
+router.get('/students/:studentId/previous-collections', requirePermission('fees.collect'), asyncHandler(async (req, res) => {
+  const timezone = await calendarTimezone(sql, req.schoolId);
+  const collections = await sql`
+    SELECT DISTINCT ON (r.total_amount)
+      r.total_amount, r.receipt_no,
+      COALESCE(NULLIF(TRIM(p.display_name), ''), NULLIF(TRIM(CONCAT_WS(' ', p.first_name, p.last_name)), '')) AS collected_by,
+      TO_CHAR(r.issued_at AT TIME ZONE ${timezone}, 'DD-MM-YY') AS collection_date,
+      TO_CHAR(r.issued_at AT TIME ZONE ${timezone}, 'HH24:MI') AS collection_time,
+      (r.issued_at AT TIME ZONE ${timezone})::date = (NOW() AT TIME ZONE ${timezone})::date AS is_today
+    FROM receipts r
+    LEFT JOIN users u ON u.id = r.issued_by AND u.school_id = r.school_id
+    LEFT JOIN persons p ON p.id = u.person_id AND p.school_id = r.school_id
+    WHERE r.school_id = ${req.schoolId} AND r.student_id = ${req.params.studentId}
+      AND r.total_amount > 0
+      AND (
+        r.defaulter_payment_id IS NOT NULL
+        OR EXISTS (
+          SELECT 1 FROM transport_fee_payments tfp
+          WHERE tfp.id = r.transport_payment_id AND tfp.school_id = r.school_id
+            AND ${sql.unsafe(transportCollectionPredicate)}
+        )
+        OR EXISTS (
+          SELECT 1 FROM receipt_items ri
+          JOIN fee_transactions t ON t.id = ri.fee_transaction_id AND t.school_id = ri.school_id
+          WHERE ri.receipt_id = r.id AND ri.school_id = r.school_id
+            AND ${sql.unsafe(tuitionCollectionPredicate)}
+        )
+      )
+    ORDER BY r.total_amount, r.issued_at DESC, r.id DESC
+  `;
+  res.set('Cache-Control', 'no-store');
+  return sendSuccess(res, req.schoolId, collections);
+}));
 
 /**
  * GET /fees/students/:studentId

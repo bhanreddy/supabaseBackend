@@ -27,7 +27,10 @@ before(async () => {
     CREATE ROLE authenticated;
     CREATE ROLE service_role;
     ALTER TABLE fee_types ADD COLUMN name_te text;
-    ALTER TABLE receipts ADD COLUMN fee_type text DEFAULT 'tuition';
+    ALTER TABLE receipts ADD COLUMN fee_type text DEFAULT 'tuition',
+      ADD COLUMN defaulter_payment_id uuid, ADD COLUMN transport_payment_id uuid;
+    CREATE TABLE transport_fee_payments (id uuid PRIMARY KEY, school_id int, refund_of uuid, transaction_ref text);
+    CREATE TABLE school_settings (school_id int, key text, value text);
     ALTER TABLE audit_logs ADD COLUMN ip_address inet, ADD COLUMN user_agent text, ADD COLUMN request_id text;
     CREATE UNIQUE INDEX idx_fee_txn_ref_unique ON fee_transactions(school_id, transaction_ref);
   `);
@@ -127,6 +130,14 @@ async function ledgerCounts() {
   return counts;
 }
 
+async function previousCollections(id) {
+  const response = await fetch(`${origin}/fees/students/${id}/previous-collections`);
+  const payload = await response.json();
+  assert.equal(response.status, 200, JSON.stringify(payload));
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  return payload.data;
+}
+
 test('single fee collection issues a receipt and rejects a retry without the reference table', async () => {
   const [schema] = await sql`SELECT to_regclass('public.fee_collection_references')::text AS reference_table`;
   assert.equal(schema.reference_table, null);
@@ -155,8 +166,84 @@ test('combined collection rolls back a rejected fine and can retry on one shared
   assert.equal(Number(data.receipt.total_amount), 205);
   assert.equal(data.transaction.line_items.length, 3);
   assert.equal(data.fine_payments[0].payment.receipt_id, data.receipt.id);
+  const history = await previousCollections(studentId);
+  assert.equal(Number(history.find(row => row.receipt_no === data.receipt.receipt_no).total_amount), 205);
+  assert.ok(!history.some(row => Number(row.total_amount) === 100 && row.receipt_no === data.receipt.receipt_no));
   await collect('collect-multi', payment, 409);
   assert.deepEqual(await ledgerCounts(), { payments: before.payments + 2, receipts: before.receipts + 1, fines: before.fines + 1 });
+});
+
+test('previous collections use the latest active receipt per amount and the school calendar day', async () => {
+  const [collector] = await sql`
+    WITH person AS (
+      INSERT INTO persons (school_id, first_name, display_name, gender_id)
+      VALUES (42, 'Anita', 'Anita Rao', 1) RETURNING id
+    )
+    INSERT INTO users (school_id, person_id) SELECT 42, id FROM person RETURNING id
+  `;
+  const [student] = await sql`
+    WITH person AS (
+      INSERT INTO persons (school_id, first_name, gender_id) VALUES (42, 'Second', 1) RETURNING id
+    )
+    INSERT INTO students (school_id, person_id, admission_no, admission_date, status_id)
+    SELECT 42, id, 'SECOND', '2026-04-01', 1 FROM person RETURNING id
+  `;
+  const [fee] = await sql`
+    INSERT INTO student_fees (school_id, student_id, fee_structure_id, amount_due)
+    SELECT 42, ${student.id}, fee_structure_id, 10000 FROM student_fees WHERE id = ${singleFeeId}
+    RETURNING id
+  `;
+  await sql`INSERT INTO school_settings VALUES (42, 'school_timezone', 'Asia/Singapore')`;
+  const [dates] = await sql`
+    SELECT TO_CHAR(NOW() AT TIME ZONE 'Asia/Singapore', 'DD-MM-YY') AS today,
+           TO_CHAR((NOW() AT TIME ZONE 'Asia/Singapore') - INTERVAL '1 day', 'DD-MM-YY') AS yesterday
+  `;
+  await sql`
+    INSERT INTO fee_transactions (school_id, student_fee_id, amount, payment_method, transaction_ref, paid_at, received_by)
+    SELECT 42, ${fee.id}, 500.25, 'cash', ref,
+      (DATE_TRUNC('day', NOW() AT TIME ZONE 'Asia/Singapore') + delta) AT TIME ZONE 'Asia/Singapore', collector
+    FROM (VALUES ('earlier', INTERVAL '-1 minute', NULL::uuid),
+                 ('later', INTERVAL '5 minutes', ${collector.id}::uuid)) AS payments(ref, delta, collector)
+  `;
+  const [latest, ...other] = await previousCollections(student.id);
+  assert.equal(other.length, 0);
+  assert.equal(Number(latest.total_amount), 500.25);
+  assert.equal(latest.collected_by, 'Anita Rao');
+  assert.equal(latest.collection_date, dates.today);
+  assert.equal(latest.collection_time, '00:05');
+  assert.equal(latest.is_today, true);
+
+  await sql`
+    INSERT INTO fee_transactions (school_id, student_fee_id, amount, payment_method, transaction_ref, refund_of)
+    SELECT school_id, student_fee_id, -amount, 'cash', 'VOID-later', id
+    FROM fee_transactions WHERE transaction_ref = 'later'
+  `;
+  const history = await previousCollections(student.id);
+  assert.equal(history.length, 1);
+  assert.equal(history[0].collected_by, null);
+  assert.equal(history[0].collection_date, dates.yesterday);
+  assert.equal(history[0].collection_time, '23:59');
+  assert.equal(history[0].is_today, false);
+  assert.notEqual(history[0].receipt_no, latest.receipt_no);
+  assert.deepEqual(await previousCollections(randomUUID()), []);
+});
+
+test('collection warnings include arrears and transport but exclude other schools and voided transport', async () => {
+  const payment = randomUUID();
+  await sql`INSERT INTO schools (id, name, code) VALUES (43, 'Another school', 'OTHER')`;
+  await sql`INSERT INTO transport_fee_payments VALUES (${payment}, 42, null, 'bus')`;
+  await sql`
+    INSERT INTO receipts (school_id, student_id, receipt_no, total_amount, transport_payment_id, defaulter_payment_id)
+    VALUES (42, ${studentId}, 'bus', 501, ${payment}, null),
+           (42, ${studentId}, 'arrears', 502, null, gen_random_uuid()),
+           (43, ${studentId}, 'foreign', 503, null, gen_random_uuid())
+  `;
+  const receiptNos = async () => (await previousCollections(studentId)).map(row => row.receipt_no);
+  const active = await receiptNos();
+  assert.ok(active.includes('bus') && active.includes('arrears'));
+  assert.ok(!active.includes('foreign'));
+  await sql`INSERT INTO transport_fee_payments VALUES (gen_random_uuid(), 42, ${payment}, 'VOID-bus')`;
+  assert.ok(!(await receiptNos()).includes('bus'));
 });
 
 test('the optional reference migration still preserves the school-scoped index', async t => {

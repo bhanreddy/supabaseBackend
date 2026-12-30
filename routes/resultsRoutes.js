@@ -816,7 +816,7 @@ router.post('/exams/:id/subjects', requirePermission('exams.manage'), asyncHandl
   // RES3 FIX: Add school_id to exam_subjects INSERT
   const [examSubject] = await sql`
     INSERT INTO exam_subjects (school_id, exam_id, subject_id, class_id, class_section_id, exam_date, start_time, end_time, max_marks, passing_marks)
-    VALUES (${req.schoolId}, ${id}, ${subject_id}, ${class_id}, ${class_section_id || null}, ${exam_date ?? null}, ${start_time ?? null}, ${end_time ?? null}, ${max_marks || 100}, ${passing_marks || 35})
+    VALUES (${req.schoolId}, ${id}, ${subject_id}, ${class_id}, ${class_section_id || null}, ${exam_date ?? null}, ${start_time ?? null}, ${end_time ?? null}, ${max_marks || 100}, ${passing_marks ?? Math.ceil(Number(max_marks || 100) * 0.35)})
     RETURNING *
   `;
 

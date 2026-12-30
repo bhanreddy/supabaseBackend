@@ -105,7 +105,7 @@ export async function getTeacherWorkload(db: Database, schoolId: number, range: 
     reason: schedules.length === 1 ? schedules[0]!.reason : 'No timetable-enabled dates', ...coverage };
 
   const [row] = await db.query(`
-    WITH days AS (SELECT * FROM jsonb_to_recordset($2::jsonb) AS d(date date, weekday text)), assigned AS (
+    WITH days AS (SELECT * FROM jsonb_to_recordset($2::text::jsonb) AS d(date date, weekday text)), assigned AS (
       SELECT st.id, COALESCE(NULLIF(btrim(p.display_name), ''), concat_ws(' ', p.first_name, p.last_name)) AS teacher,
         count(*) AS periods
       FROM days d JOIN timetable_slots ts ON ts.day_of_week = d.weekday

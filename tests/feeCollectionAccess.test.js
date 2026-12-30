@@ -202,3 +202,10 @@ test('access requests require a valid reason and collection permission', async (
   permissions = ['fees.view'];
   assert.equal((await request('/fees/collection-access/request', { method: 'POST', body: { note: 'Late collection' } })).status, 403);
 });
+
+test('previous collections are restricted to users who can collect fees', async () => {
+  permissions = ['fees.view'];
+  const response = await request('/fees/students/00000000-0000-0000-0000-000000000001/previous-collections');
+  assert.equal(response.status, 403);
+  assert.ok(!queries.some(({ query }) => query.includes('FROM receipts')));
+});

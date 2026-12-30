@@ -191,26 +191,36 @@ router.post('/preview', accountsFeeGuard, asyncHandler(async (req, res) => {
     };
   }
 
-  const branding = await getSchoolBranding(req.schoolId);
-
-  let studentData;
-  if (use_sample_data || !student_id) {
-    studentData = getSampleStudentData(branding);
-  } else {
-    studentData = await resolveStudentDocumentData(req.schoolId, student_id, {
-      academicYearId: req.body.academic_year_id,
-    });
+  // Preview is read-only. Resolve every requested slip before rendering so
+  // the preview count can never describe a partial document.
+  const ids = req.body.student_ids ?? (student_id ? [student_id] : []);
+  if (!Array.isArray(ids) || ids.length > 50 || ids.some(id => typeof id !== 'string' || !id)) {
+    return sendError(res, 400, 'Select up to 50 students for a preview.');
   }
-
-  const html = buildDocumentHtml({
-    template,
-    studentsData: [studentData],
-    pageSettings: template.page_settings,
-  });
-
+  const studentsData = [];
+  if (use_sample_data || !ids.length) {
+    studentsData.push(getSampleStudentData(await getSchoolBranding(req.schoolId)));
+  } else {
+    const result = await getStudentsWithDueFees(req.schoolId, {
+      student_ids: ids,
+      class_id: req.body.class_id,
+      academic_year_id: req.body.academic_year_id,
+      limit: ids.length,
+    });
+    if (result.students.length !== ids.length) {
+      return sendError(res, 409, 'Some students or balances changed. Refresh and select again.');
+    }
+    for (const student of result.students) {
+      studentsData.push(await resolveStudentDocumentData(req.schoolId, student.student_id, {
+        academicYearId: result.academic_year.id,
+      }));
+    }
+  }
+  const html = buildDocumentHtml({ template, studentsData, pageSettings: template.page_settings });
   return sendSuccess(res, req.schoolId, {
     html,
-    resolved_data: studentData,
+    student_count: studentsData.length,
+    resolved_data: studentsData[0],
   });
 }));
 
@@ -257,10 +267,14 @@ router.post('/generate', accountsFeeGuard, asyncHandler(async (req, res) => {
   const queryResult = await getStudentsWithDueFees(req.schoolId, {
     student_ids,
     academic_year_id,
+    class_id: filters?.class_id,
     limit: 'all',
   });
 
   const students = queryResult.students;
+  if (filters?.class_id && students.length !== student_ids.length) {
+    return sendError(res, 409, 'Class list changed. Refresh and select students again.');
+  }
   if (students.length === 0) {
     return sendError(res, 400, 'No matching student records found for the selected IDs.');
   }

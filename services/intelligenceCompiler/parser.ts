@@ -340,6 +340,87 @@ function longestSlots(tokens: string[], find: (tokens: string[], at: number, pac
   return result;
 }
 
+const reportSynonyms = ([
+  [/(?:did not|didn['’]t) (?:turn up|come(?: to school)?)|missed school|were away|were out/gu, 'absent'],
+  [/గైర్హాజరయ్యారు|గైర్హాజరు|బడికి రాలేదు|రాలేదో|రాలేదు|स्कूल नहीं आए|नहीं आए|अनुपस्थित थे|अनुपस्थित/gu, 'absent'],
+  [/how much did we collect (?:in )?(?:school )?fees|how much (?:school )?fees did we collect|(?:what was the |how much )?fee money (?:that )?came in|(?:school )?fees collected/gu, 'fee collection'],
+  [/स्कूल की फीस कितनी जमा हुई|పాఠశాల ఫీజులు ఎంత వచ్చాయి|స్కూల్ ఫీజులు ఎంత వచ్చాయి/gu, 'fee collection'],
+  [/what['’]s coming up on the school calendar|what is coming up on the school calendar|which upcoming events are on the calendar|what school events are coming up/gu, 'upcoming school events'],
+  [/स्कूल में कौन से कार्यक्रम आने वाले हैं|स्कूल के आने वाले कार्यक्रम|పాఠశాలలో ఏ కార్యక్రమాలు రాబోతున్నాయి|స్కూల్లో ఏ కార్యక్రమాలు రాబోతున్నాయి/gu, 'upcoming school events'],
+  [/which notices are active|which notices are still live/gu, 'active notices'],
+  [/how many certificates did we issue|how many certificates were issued/gu, 'issued certificates'],
+  [/which classes (?:have )?posted (?:their |the )?diar(?:y|ies)/gu, 'which classes posted diary'],
+  [/which exam has missing marks|which exams have missing marks/gu, 'missing marks'],
+  [/how far along is (?:the )?syllabus|how much of (?:the )?syllabus is (?:done|complete)/gu, 'syllabus coverage'],
+  [/how many students (?:have )?submitted (?:their |the )?assignments/gu, 'assignment completion'],
+  [/how are student interventions progressing/gu, 'student intervention status'],
+  [/ఎంత మంది|ఎంతమంది|ఎన్ని|कितने/gu, 'how many'],
+  [/ఎవరెవరు|ఎవరు|कौन-कौन|कौन/gu, 'who'],
+  [/(?:pupils?|kids|children|students?|పిల్లలు|విద్యార్థులు|बच्चे|विद्यार्थी|छात्र)/gu, 'student'],
+] as const).map(([pattern, value]) => [new RegExp(`(?<![\\p{L}\\p{M}])(?:${pattern.source})(?![\\p{L}\\p{M}])`, 'gu'), value] as const);
+const phraseWords = (text: string) => text.match(/[\p{L}\p{M}'’-]+/gu) ?? [];
+const phraseGlue = new Set(['a', 'the', 'were', 'was', 'are', 'is', 'ఉన్నారు', 'లో', 'కి', 'में', 'थे', 'हैं']);
+const slotGlue = new Set(['in', 'for', 'on', 'during', 'లో', 'కి', 'में', 'को']);
+function replaceReportSynonyms(phrase: string) {
+  for (const [pattern, value] of reportSynonyms) {
+    phrase = phrase.replace(pattern, value);
+  }
+  return phrase;
+}
+
+function reportPhrase(words: string[]) {
+  const phrase = replaceReportSynonyms(words.join(' '));
+  const tokens = phraseWords(phrase).filter(word => !phraseGlue.has(word));
+  // Hindi and Telugu can place the question word and the absence verb on either side of the subject.
+  if (tokens.includes('absent') && tokens.every(word => ['who', 'how', 'many', 'student', 'absent'].includes(word))) {
+    if (tokens.includes('who') && !tokens.includes('how') && !tokens.includes('many')) return 'who absent';
+    if (tokens.includes('how') && tokens.includes('many') && !tokens.includes('who')) return 'how many student absent';
+  }
+  return tokens.join(' ');
+}
+
+const reportPhrases = new Map<string, Map<Command, Set<string>>>();
+for (const { command, symbols } of grammar) {
+  if (!Object.hasOwn(operations, command) || symbols.some(word => word.startsWith('$') && !['$scope', '$date'].includes(word))) continue;
+  const slots = symbols.filter(word => word.startsWith('$'));
+  if (new Set(slots).size !== slots.length) continue;
+  const phrase = reportPhrase(symbols.filter((word, index) => !word.startsWith('$')
+    && !(slotGlue.has(word) && symbols[index + 1]?.startsWith('$'))));
+  if (!phrase) continue;
+  const commands = reportPhrases.get(phrase) ?? new Map<Command, Set<string>>();
+  const forms = commands.get(command) ?? new Set<string>();
+  forms.add(slots.sort().join(' '));
+  commands.set(command, forms);
+  reportPhrases.set(phrase, commands);
+}
+
+function paraphraseCandidates(text: string): Candidate[] {
+  // Keep particles inside known expressions (such as "fee money came in") before detaching dates.
+  const tokens = replaceReportSynonyms(text).replace(/,(?=\s)/gu, '').split(' ');
+  const dates = longestSlots(tokens, dateAt);
+  const scopes = longestSlots(tokens, scopeAt);
+  if (!dates || !scopes || dates.length > 1 || scopes.length > 1) return [];
+  const date = dates[0];
+  const scope = scopes[0];
+  if (date && scope && date.start < scope.part.end && scope.start < date.part.end) return [];
+  const remaining = [...tokens];
+  for (const slot of [...dates, ...scopes]) {
+    for (let index = slot.start; index < slot.part.end; index++) remaining[index] = '';
+    if (slotGlue.has(tokens[slot.start - 1] ?? '')) remaining[slot.start - 1] = '';
+  }
+  // A paraphrase has to account for the whole question. Unknown words, IDs and operators must survive matching.
+  const words = remaining.filter(Boolean);
+  if (words.some(word => !/^[\p{L}\p{M}]+(?:['’\-][\p{L}\p{M}]+)*$/u.test(word))) return [];
+  const phrase = reportPhrase(words);
+  const form = [date && '$date', scope && '$scope'].filter(Boolean).join(' ');
+  const dated = scope ? '$date $scope' : '$date';
+  return [...(reportPhrases.get(phrase) ?? [])].flatMap(([command, forms]) => {
+    if (!forms.has(form) && (date || !forms.has(dated))) return [];
+    return [{ command, scopes: scope?.part.scope ? [scope.part.scope] : [], date: date?.part.date,
+      uncertainty: date?.part.uncertainty && scope?.part.uncertainty ? 'ambiguous' : date?.part.uncertainty ?? scope?.part.uncertainty }];
+  });
+}
+
 export function safeLanguageInput(text: string) {
   if (/@|https?:|\b(?:admission (?:no|number|id)|phone|aadhaar|student named|password|roll number)\b/iu.test(text)) return null;
   const normalized = normalize(text).replace(/[,;،]/gu, ' ');
@@ -365,7 +446,7 @@ export function safeLanguageInput(text: string) {
 }
 
 // Restrict suggestions to the grammar vocabulary. A suggestion never executes.
-const corrections = ['absent', 'attendance', 'students', 'yesterday', 'compare'];
+const corrections = ['absent', 'attendance', 'students', 'yesterday', 'compare', 'calendar'];
 function oneEdit(left: string, right: string): boolean {
   if (left === right || Math.abs(left.length - right.length) > 1) return false;
   const offset = [...left].findIndex((char, index) => char !== right[index]);
@@ -389,7 +470,8 @@ function suggest(text: string, locale: Locale): string | undefined {
   const suggestions = new Set(words.flatMap((word, index) => {
     if (corrections.includes(word) || !/^[a-z]{4,12}$/.test(word)) return [];
     return corrections.filter(target => oneEdit(word, target)).map(target =>
-      words.map((part, i) => i === index ? target : part).join(' ')).filter(phrase => candidates(phrase, true).length);
+      words.map((part, i) => i === index ? target : part).join(' ')).filter(phrase =>
+      candidates(phrase, true).length || paraphraseCandidates(phrase).length === 1);
   }));
   return suggestions.size === 1 ? [...suggestions][0] : undefined;
 }
@@ -478,6 +560,7 @@ export function compile(text: string, today: string, previous?: CanonicalQuery, 
     .replace(/(?:^|\s)([a-z])\/([a-z])(?=\s|$)/g, ' $1 / $2').replace(/\s+/g, ' ').trim();
   let matches = candidates(literal);
   if (!matches.length && input !== literal) matches = candidates(input, true);
+  if (!matches.length) matches = paraphraseCandidates(input);
   const unique = [...new Map(matches.map(candidate => [JSON.stringify(candidate), candidate])).values()];
   const only = unique.length === 1 ? unique[0] : undefined;
   const completed = pending?.awaiting === 'date_required' && only?.command === 'follow_date'

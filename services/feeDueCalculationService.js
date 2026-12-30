@@ -101,15 +101,15 @@ export async function getStudentsWithDueFees(schoolId, filters = {}) {
     ? sql`AND s.id = ANY(${student_ids}::uuid[])`
     : sql``;
 
-  const classFilter = class_id ? sql`AND cs.class_id = ${class_id}` : sql``;
-  const sectionFilter = section_id ? sql`AND cs.section_id = ${section_id}` : sql``;
+  const classFilter = class_id ? sql`AND ed.class_id = ${class_id}` : sql``;
+  const sectionFilter = section_id ? sql`AND ed.section_id = ${section_id}` : sql``;
   const villageFilter = village_id ? sql`AND st.stop_id = ${village_id}` : sql``;
 
   const searchFilter = searchText
     ? sql`AND (
         p.display_name ILIKE ${'%' + searchText + '%'}
         OR s.admission_no ILIKE ${'%' + searchText + '%'}
-        OR se.roll_number ILIKE ${'%' + searchText + '%'}
+        OR ed.roll_number::text ILIKE ${'%' + searchText + '%'}
         OR EXISTS (
           SELECT 1 FROM student_parents sp
           JOIN parents par ON par.id = sp.parent_id AND par.deleted_at IS NULL

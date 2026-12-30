@@ -78,7 +78,7 @@ export async function resolveScopes(db: Database, schoolId: number, scopes: read
   });
   const rows = await db.query(`
     SELECT request.slot, target.*
-    FROM jsonb_to_recordset($2::jsonb) AS request(slot integer, section text, names text[])
+    FROM jsonb_to_recordset($2::text::jsonb) AS request(slot integer, section text, names text[])
     CROSS JOIN LATERAL (
       SELECT DISTINCT c.id AS class_id,
              CASE WHEN request.section IS NULL THEN NULL ELSE sec.id END AS section_id,
@@ -104,7 +104,7 @@ export async function resolveScopes(db: Database, schoolId: number, scopes: read
 
 // These fragments contain fixed identifiers and bind placeholders.
 const targetRows = `targets AS (
-  SELECT * FROM jsonb_to_recordset($4::jsonb) AS t(slot integer, class_id uuid, section_id uuid, student_id uuid, starts date, ends date)
+  SELECT * FROM jsonb_to_recordset($4::text::jsonb) AS t(slot integer, class_id uuid, section_id uuid, student_id uuid, starts date, ends date)
 )`;
 const marks = `
   WITH ${targetRows},

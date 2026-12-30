@@ -1,3 +1,4 @@
+import { createSmartQrService } from './smartQrService.js';
 import crypto from 'node:crypto';
 import { z } from 'zod';
 import { CreateMediaSchema, ReplaceSourceSchema, CreateQrSchema, QrChangeSchema, ResolveSchema, ProgressSchema, ListSchema, assertPolicy, fail } from './contracts.js';
@@ -12,13 +13,16 @@ export function createMediaService(sql, { env = process.env, providers = createM
     async function mutation(actorId, key, operation, body, fn) { return sql.begin(async (tx) => { await authority(tx, actorId); const receipt = await reserveReceipt(tx, actorId, operation, key, body); if (receipt.replay)
         return receipt.replay; return receipt.finish(await fn(tx)); }); }
     async function audit(tx, actorId, action, id, before, after, reason) { return writeAudit(tx, { internalUserId: actorId, action, entityType: 'MEDIA_QR', entityId: id, beforeState: before, afterState: after, reason }); }
-    async function activeResource(tx, id, lock = false) { const rows = lock ? await tx `SELECT r.id,r.title,r.description,r.language_code,m.status,m.internal_name,m.duration_seconds,m.tags FROM public.curriculum_resources r JOIN public.media_resources m ON m.resource_id=r.id WHERE r.id=${id} FOR UPDATE OF m` : await tx `SELECT r.id,r.title,r.description,r.language_code,m.status,m.internal_name,m.duration_seconds,m.tags FROM public.curriculum_resources r JOIN public.media_resources m ON m.resource_id=r.id WHERE r.id=${id}`; if (!rows[0])
+    async function activeResource(tx, id, lock = false) { const rows = lock ? await tx `SELECT r.id,r.title,r.description,r.language_code,m.status,m.internal_name,m.duration_seconds,m.tags FROM public.curriculum_resources r JOIN public.media_resources m ON m.resource_id=r.id AND m.access_policy IS NULL WHERE r.id=${id} FOR UPDATE OF m` : await tx `SELECT r.id,r.title,r.description,r.language_code,m.status,m.internal_name,m.duration_seconds,m.tags FROM public.curriculum_resources r JOIN public.media_resources m ON m.resource_id=r.id AND m.access_policy IS NULL WHERE r.id=${id}`; if (!rows[0])
         throw fail(404, 'RESOURCE_NOT_FOUND', 'Media resource was not found.'); return rows[0]; }
     async function sourceInsert(tx, id, source, version, reason, actorId,duration=null) { const [row] = await tx `INSERT INTO public.media_sources(resource_id,version,provider,playback_mode,source_identity,encrypted_source_reference,reason,created_by_internal_user_id,duration_seconds) VALUES(${id},${version},${source.provider},${source.provider === 'youtube' ? 'youtube' : source.playbackMode},${sourceIdentity(source)},${encryptSource(source, env)},${reason},${actorId},${duration}) RETURNING id,version,provider,playback_mode`; return row; }
     async function duplicate(tx, source, id = null) {
         // Serialize identical source creations, including on different instances.
         await tx `SELECT pg_advisory_xact_lock(hashtext(${sourceIdentity(source)}))`;
-        const [existing] = await tx `SELECT resource_id FROM public.media_sources WHERE source_identity=${sourceIdentity(source)} AND (${id}::uuid IS NULL OR resource_id<>${id}) LIMIT 1`;
+        const [protectedSource] = await tx `SELECT 1 FROM public.media_sources s JOIN public.media_resources m USING(resource_id)
+          WHERE m.access_policy IS NOT NULL AND NOT EXISTS(SELECT 1 FROM smartqr_assets a WHERE a.source_id=s.id AND a.delivery='linked') AND s.source_identity=${sourceIdentity(source)} LIMIT 1`;
+        if(protectedSource) throw fail(403,'SCANNER_ONLY','Open Scan in SchoolIMS.');
+        const [existing] = await tx `SELECT resource_id FROM public.media_sources s WHERE NOT EXISTS(SELECT 1 FROM smartqr_assets a WHERE a.source_id=s.id AND a.delivery='linked') AND source_identity=${sourceIdentity(source)} AND (${id}::uuid IS NULL OR resource_id<>${id}) LIMIT 1`;
         if (existing)
             throw Object.assign(fail(409, 'SOURCE_ALREADY_EXISTS', 'This video already exists. Use its existing resource and add a curriculum mapping.'), { resourceId: existing.resource_id });
     }
@@ -42,7 +46,7 @@ export function createMediaService(sql, { env = process.env, providers = createM
     async function scan(tx, qrId, context, input, result, sessionId = null) { await tx `INSERT INTO public.media_qr_scan_events(qr_id,user_id,school_id,session_id,platform,app_version,result,scan_context) VALUES(${qrId},${context.userId},${context.schoolId},${sessionId},${input.platform},${input.appVersion},${result},${input.scanContext})`; }
     async function authorizedSession(user, id, transaction = null) {
         const work = async (tx) => {
-            const context = await userContext(tx, user), [row] = await tx `SELECT p.*,q.status,q.access_policy,m.status AS resource_status,b.source_id AS current_source_id,s.encrypted_source_reference,r.title,r.description,r.language_code,s.duration_seconds FROM public.media_playback_sessions p JOIN public.media_qr_codes q ON q.id=p.qr_id JOIN public.media_resources m ON m.resource_id=p.resource_id JOIN public.curriculum_resources r ON r.id=m.resource_id JOIN public.media_sources s ON s.id=p.source_id LEFT JOIN public.media_qr_bindings b ON b.qr_id=q.id AND b.ends_at IS NULL WHERE p.id=${id} AND p.user_id=${context.userId} AND p.school_id=${context.schoolId} FOR SHARE OF q,m`;
+            const context = await userContext(tx, user), [row] = await tx `SELECT p.*,q.status,q.access_policy,m.status AS resource_status,b.source_id AS current_source_id,s.encrypted_source_reference,r.title,r.description,r.language_code,s.duration_seconds FROM public.media_playback_sessions p JOIN public.media_qr_codes q ON q.id=p.qr_id JOIN public.media_resources m ON m.resource_id=p.resource_id AND m.access_policy IS NULL JOIN public.curriculum_resources r ON r.id=m.resource_id JOIN public.media_sources s ON s.id=p.source_id LEFT JOIN public.media_qr_bindings b ON b.qr_id=q.id AND b.ends_at IS NULL WHERE p.id=${id} AND p.user_id=${context.userId} AND p.school_id=${context.schoolId} FOR SHARE OF q,m`;
             if (!row)
                 throw fail(404, 'SESSION_NOT_FOUND', 'Playback session was not found.');
             qrAvailable(row);
@@ -61,6 +65,7 @@ export function createMediaService(sql, { env = process.env, providers = createM
         return { resourceId: row.resource_id, sourceVersionId: row.source_id, qrId: row.qr_id, sessionId: row.id, title: row.title, subtitle: row.description, duration: row.duration_seconds, provider: auth.provider, playbackMode: auth.playbackMode, playbackAuthorization: auth, progress: { positionSeconds: Number(row.last_position_seconds), watchedSeconds: Number(row.watched_seconds), completionPercentage: Number(row.completion_percentage) }, metadata: { origin: 'NEX MAXX Book', language: row.language_code, curriculum } };
     }
     return {
+        smart: createSmartQrService(sql,{env,providers,mutation,authority,audit,sourceInsert,playbackDescriptor,persistProgress}),
         async create(input, { actorId, key }) {
             const body = CreateMediaSchema.parse(input);
             await providers.validateSource(body.source);
@@ -83,7 +88,7 @@ export function createMediaService(sql, { env = process.env, providers = createM
             const rows = await sql `SELECT r.id,r.title,r.description,r.language_code,m.status,m.internal_name,m.duration_seconds,m.tags,
       (SELECT max(version) FROM public.media_sources WHERE resource_id=r.id) AS source_version,
       (SELECT jsonb_agg(jsonb_build_object('id',q.id,'displayCode',q.display_code,'status',q.status) ORDER BY q.created_at) FROM public.media_qr_codes q WHERE q.resource_id=r.id) AS qrs
-      FROM public.curriculum_resources r JOIN public.media_resources m ON m.resource_id=r.id WHERE (${q.after || null}::uuid IS NULL OR r.id>${q.after || null}) AND (r.title ILIKE ${'%' + q.search + '%'} OR EXISTS(SELECT 1 FROM public.media_qr_codes q WHERE q.resource_id=r.id AND q.display_code ILIKE ${'%' + q.search + '%'})) ORDER BY r.id LIMIT ${q.limit + 1}`;
+      FROM public.curriculum_resources r JOIN public.media_resources m ON m.resource_id=r.id AND m.access_policy IS NULL WHERE (${q.after || null}::uuid IS NULL OR r.id>${q.after || null}) AND (r.title ILIKE ${'%' + q.search + '%'} OR EXISTS(SELECT 1 FROM public.media_qr_codes q WHERE q.resource_id=r.id AND q.display_code ILIKE ${'%' + q.search + '%'})) ORDER BY r.id LIMIT ${q.limit + 1}`;
             const items = rows.slice(0, q.limit);
             return { items: items.map(r => ({ ...publicResource(r), sourceVersion: Number(r.source_version), qrs: r.qrs || [] })), nextCursor: rows.length > q.limit ? items.at(-1).id : null };
         },
@@ -132,13 +137,13 @@ export function createMediaService(sql, { env = process.env, providers = createM
             throw fail(410, 'RESOURCE_REVOKED', 'Revoked learning codes cannot be reactivated.'); if (action === 'activate' && artifactChecksum(q.artifact) !== q.validation_checksum)
             throw fail(422, 'QR_VALIDATION_FAILED', 'QR verification failed. Publishing is blocked.'); const status = { activate: 'ACTIVE', pause: 'PAUSED', archive: 'ARCHIVED', revoke: 'REVOKED' }[action] || q.status; const policy = action === 'policy' ? b.policy : q.access_policy; if (!policy)
             throw fail(422, 'POLICY_REQUIRED', 'Provide an access policy.'); await tx `UPDATE public.media_qr_codes SET status=${status},access_policy=${tx.json(policy)},updated_at=now(),revoked_at=CASE WHEN ${status}='REVOKED' THEN now() ELSE revoked_at END WHERE id=${id}`; await audit(tx, actorId, 'QR_' + action.toUpperCase(), id, { status: q.status, policy: q.access_policy }, { status, policy }, b.reason); return { id, status }; }); },
-        async artifact(qrId) { const [q] = await sql `SELECT q.id,q.resource_id,q.status,q.artifact,q.validation_checksum,m.status AS resource_status,s.duration_seconds FROM public.media_qr_codes q JOIN public.media_resources m ON m.resource_id=q.resource_id LEFT JOIN public.media_qr_bindings b ON b.qr_id=q.id AND b.ends_at IS NULL LEFT JOIN public.media_sources s ON s.id=b.source_id WHERE q.id=${qrId}`; if (!q)
+        async artifact(qrId) { const [q] = await sql `SELECT q.id,q.resource_id,q.status,q.artifact,q.validation_checksum,m.status AS resource_status,s.duration_seconds FROM public.media_qr_codes q JOIN public.media_resources m ON m.resource_id=q.resource_id AND m.access_policy IS NULL LEFT JOIN public.media_qr_bindings b ON b.qr_id=q.id AND b.ends_at IS NULL LEFT JOIN public.media_sources s ON s.id=b.source_id WHERE q.id=${qrId}`; if (!q)
             throw fail(404, 'QR_NOT_FOUND', 'Learning code was not found.'); if (artifactChecksum(q.artifact) !== q.validation_checksum)
             throw fail(422, 'QR_VALIDATION_FAILED', 'Stored QR failed its integrity check.'); const branded=await brandLegacyArtifact(q.artifact); return { qrId: q.id, resourceId: q.resource_id, status: q.status, resourceStatus:q.resource_status,durationSeconds:q.duration_seconds, artifact: branded.artifact, checksum: branded.checksum, validation: 'VALID' }; },
         async resolve(input, user) {
             const b = ResolveSchema.parse(input);
             const session = await sql.begin(async (tx) => {
-                const context = await userContext(tx, user), [qr] = await tx `SELECT q.id,q.resource_id,q.status,q.access_policy,m.status AS resource_status FROM public.media_qr_codes q JOIN public.media_resources m ON m.resource_id=q.resource_id WHERE q.public_token=${b.token} FOR SHARE OF q,m`;
+                const context = await userContext(tx, user), [qr] = await tx `SELECT q.id,q.resource_id,q.status,q.access_policy,m.status AS resource_status FROM public.media_qr_codes q JOIN public.media_resources m ON m.resource_id=q.resource_id AND m.access_policy IS NULL WHERE q.public_token=${b.token} FOR SHARE OF q,m`;
                 try {
                     qrAvailable(qr);
                     assertPolicy(qr.access_policy, context);
@@ -152,7 +157,7 @@ export function createMediaService(sql, { env = process.env, providers = createM
                     await scan(tx, qr.id, context, b, 'SOURCE_UNAVAILABLE');
                     return { error: fail(409, 'SOURCE_UNAVAILABLE', 'This learning resource is unavailable.') };
                 }
-                const [previous] = await tx `SELECT last_position_seconds,watched_seconds,completion_percentage FROM public.media_playback_sessions WHERE user_id=${context.userId} AND school_id=${context.schoolId} AND source_id=${binding.source_id} ORDER BY last_seen_at DESC LIMIT 1`;
+                const [previous] = await tx `SELECT last_position_seconds,watched_seconds,completion_percentage FROM public.media_playback_sessions WHERE user_id=${context.userId} AND school_id=${context.schoolId} AND source_id=${binding.source_id} AND qr_id IS NOT NULL ORDER BY last_seen_at DESC LIMIT 1`;
                 const [created] = await tx `INSERT INTO public.media_playback_sessions(qr_id,resource_id,source_id,user_id,school_id,last_position_seconds,watched_seconds,completion_percentage) VALUES(${qr.id},${qr.resource_id},${binding.source_id},${context.userId},${context.schoolId},${previous?.last_position_seconds || 0},${previous?.watched_seconds || 0},${previous?.completion_percentage || 0}) RETURNING id`;
                 await scan(tx, qr.id, context, b, 'RESOLVED', created.id);
                 return created;
@@ -175,17 +180,22 @@ export function createMediaService(sql, { env = process.env, providers = createM
                 const [session] = await tx `SELECT p.*,s.duration_seconds FROM public.media_playback_sessions p JOIN public.media_sources s ON s.id=p.source_id WHERE p.id=${id} AND p.user_id=${user.internal_id} AND p.school_id=${Number(user.schoolId)} FOR UPDATE OF p`;
                 if (!session)
                     throw fail(404, 'SESSION_NOT_FOUND', 'Playback session was not found.');
-                const [event] = await tx `INSERT INTO public.media_playback_events(id,session_id,event,position_seconds) VALUES(${b.eventId},${id},${b.event},${b.positionSeconds}) ON CONFLICT DO NOTHING RETURNING id`;
-                if (!event)
-                    return { accepted: true, replay: true };
-                const duration = session.duration_seconds || 86400, position = Math.min(duration, b.positionSeconds), elapsed = Math.max(0, (Date.now() - new Date(session.last_seen_at).getTime()) / 1000);
-                // Telemetry is not proof of learning. Bound increments by elapsed wall time to reject obvious inflation.
-                const watched = Math.min(duration, Number(session.watched_seconds) + Math.min(Math.max(0, b.watchedSeconds - Number(session.watched_seconds)), elapsed * 2 + 2));
-                const pct = session.duration_seconds ? Math.min(100, watched / duration * 100) : 0;
-                await tx `UPDATE public.media_playback_sessions SET last_position_seconds=${position},watched_seconds=${watched},completion_percentage=${pct},last_seen_at=now(),playback_started_at=CASE WHEN ${b.event}='playback_started' THEN COALESCE(playback_started_at,now()) ELSE playback_started_at END,completed_at=CASE WHEN ${pct}>=95 AND ${b.event}='playback_completed' THEN COALESCE(completed_at,now()) ELSE completed_at END WHERE id=${id} AND user_id=${user.internal_id} AND school_id=${Number(user.schoolId)}`;
-                return { accepted: true, completionPercentage: pct };
+                return persistProgress(tx,user,id,b,session);
             });
         },
         async usage() { const [scans] = await sql `SELECT count(*)::int AS total_scans,count(DISTINCT user_id)::int AS unique_learners,count(*) FILTER(WHERE result<>'RESOLVED')::int AS failed_scans FROM public.media_qr_scan_events WHERE created_at>=now()-interval '30 days'`; const [plays] = await sql `SELECT count(*) FILTER(WHERE playback_started_at IS NOT NULL)::int AS video_starts,count(*) FILTER(WHERE completed_at IS NOT NULL)::int AS completions,COALESCE(avg(completion_percentage) FILTER(WHERE playback_started_at IS NOT NULL),0) AS average_watch_percentage FROM public.media_playback_sessions WHERE started_at>=now()-interval '30 days'`; const top = await sql `SELECT q.id,q.display_code,r.title,count(*)::int AS scans FROM public.media_qr_scan_events e JOIN public.media_qr_codes q ON q.id=e.qr_id JOIN public.curriculum_resources r ON r.id=q.resource_id WHERE e.created_at>=now()-interval '30 days' GROUP BY q.id,q.display_code,r.title ORDER BY scans DESC LIMIT 10`; return { rangeDays: 30, ...scans, ...plays, top }; },
     };
 }
+
+export async function persistProgress(tx,user,id,b,session) {
+        const [event] = await tx `INSERT INTO public.media_playback_events(id,session_id,event,position_seconds) VALUES(${b.eventId},${id},${b.event},${b.positionSeconds}) ON CONFLICT DO NOTHING RETURNING id`;
+        if (!event)
+            return { accepted: true, replay: true };
+        const duration = session.duration_seconds || 86400, position = Math.min(duration, b.positionSeconds), elapsed = Math.max(0, (Date.now() - new Date(session.last_seen_at).getTime()) / 1000);
+        // Telemetry is not proof of learning. Bound increments by elapsed wall time to reject obvious inflation.
+        const lessonLength = duration - (session.start_seconds || 0);
+        const watched = Math.min(lessonLength, Number(session.watched_seconds) + Math.min(Math.max(0, b.watchedSeconds - Number(session.watched_seconds)), elapsed * 2 + 2));
+        const pct = session.duration_seconds ? Math.min(100, watched / lessonLength * 100) : 0;
+        await tx `UPDATE public.media_playback_sessions SET last_position_seconds=${position},watched_seconds=${watched},completion_percentage=${pct},last_seen_at=now(),playback_started_at=CASE WHEN ${b.event}='playback_started' THEN COALESCE(playback_started_at,now()) ELSE playback_started_at END,completed_at=CASE WHEN ${pct}::numeric>=95 AND ${b.event}='playback_completed' THEN COALESCE(completed_at,now()) ELSE completed_at END WHERE id=${id} AND user_id=${user.internal_id} AND school_id=${Number(user.schoolId)}`;
+        return { accepted: true, completionPercentage: pct };
+    }

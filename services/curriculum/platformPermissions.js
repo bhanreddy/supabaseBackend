@@ -2,6 +2,7 @@ export const PLATFORM_JWT_ISSUER = 'nexsyrus-superadmin';
 export const PLATFORM_JWT_AUDIENCE = 'nexsyrus-superadmin-app';
 
 export const CURRICULUM_PERMISSIONS = {
+  smartqr: 'smartqr.agent',
   read: 'curriculum.read',
   author: 'curriculum.author',
   review: 'curriculum.review',

@@ -17,6 +17,7 @@ export const sessionSchema = z.object({
   capabilityProfile: z.string().min(1).max(80), consentId: id.nullable(),
   startedAt: z.iso.datetime(), endedAt: z.iso.datetime(), metrics,
 }).strict().superRefine((s, ctx) => {
+  if (s.capabilityProfile==='nexy-tap') ctx.addIssue({code:'custom',message:'Book practice requires a verified scanner session'});
   const start = Date.parse(s.startedAt), end = Date.parse(s.endedAt);
   // Resumed attempts may span days; only actual reading/capture metrics have the two-hour bound.
   if (end < start) ctx.addIssue({ code:'custom', message:'Invalid session duration' });

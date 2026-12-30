@@ -97,7 +97,8 @@ export const identifyUser = async (req, res, next) => {
     }
 
     // ── Check cache first ──
-    const cached = getCachedUser(token);
+    const scannerRequest = /\/media\/smartqr(?:[/?]|$)/i.test(req.originalUrl || '');
+    const cached = !scannerRequest && getCachedUser(token);
     if (cached) {
       req.user = cached;
       return next();
@@ -123,7 +124,7 @@ export const identifyUser = async (req, res, next) => {
       if (isTransientError(authErr)) {
         // Best effort: if we verified THIS exact token recently and it hasn't
         // expired, keep the user flowing — invisible to returning users mid-surge.
-        const stale = getStaleCachedUser(token);
+        const stale = !scannerRequest && getStaleCachedUser(token);
         if (stale && tokenNotYetExpired(token)) {
           req.user = stale;
           return next();
@@ -134,7 +135,7 @@ export const identifyUser = async (req, res, next) => {
       }
 
       // Fix #5: Student Session Auto-Refresh (Mobile-First)
-      if (isTokenExpired) {
+      if (isTokenExpired && !scannerRequest) {
         const refreshToken = req.headers['authorization-refresh'] || req.cookies?.refresh_token;
 
         if (refreshToken) {
@@ -179,6 +180,14 @@ export const identifyUser = async (req, res, next) => {
     // ── 2. Fetch Internal User & Permissions (with retry) ──
     let userInfo;
     try {
+      // getUser verified this exact bearer above. Direct Supabase sign-out removes
+      // auth.sessions before the JWT necessarily expires. Never fall back to cache.
+      if (scannerRequest) {
+        const session = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8')).session_id;
+        if (!session || !tokenNotYetExpired(token)) return res.status(401).json({ code: 'SCAN_SIGN_IN' });
+        const [live] = await sql`SELECT 1 FROM auth.sessions WHERE id=${session} AND user_id=${user.id}`;
+        if (!live) return res.status(401).json({ code: 'SCAN_SIGN_IN' });
+      }
       userInfo = await withRetry(async () => {
         return await sql`
                     SELECT

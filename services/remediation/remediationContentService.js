@@ -10,13 +10,13 @@ class RemediationContentService {
   /**
    * Build the structured pedagogical activity sequence for a recommendation.
    */
-  static async buildActivitySequence({ schoolId, competencyId, recommendationType, competencyName = null }) {
+  static async buildActivitySequence({ schoolId, competencyId, recommendationType, competencyName = null, db = sql }) {
     const numericSchoolId = Number(schoolId);
 
     // Resolve competency details if not passed
     let compTitle = competencyName;
     if (!compTitle) {
-      const [comp] = await sql`
+      const [comp] = await db`
         SELECT name, code FROM public.competencies
         WHERE id = ${competencyId} AND school_id = ${numericSchoolId}
       `;

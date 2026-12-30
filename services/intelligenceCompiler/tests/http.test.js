@@ -1248,6 +1248,8 @@ test('v2 keeps legacy clients compatible and exposes eight school-scoped reports
   const restricted = await request('/capabilities', { user: 76, headers: v2Headers });
   assert.ok(!restricted.body.data.intents.includes('certificates.issued'));
   assert.equal((await v2Ask('issued certificates 2025-10-01', 76)).http, 403);
+  assert.equal((await v2Ask('How many certificates did we issue 2025-10-01?', 76)).http, 403);
+  assert.equal((await v2Ask('What’s coming up on the school calendar?', 66)).body.data.intent, 'calendar.upcoming');
 
   const cases = [
     ['notice status', 'notices.status', { active: 1, expiring: 1, scheduled: 1 }],

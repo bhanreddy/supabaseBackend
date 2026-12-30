@@ -1,0 +1,218 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "environment",
+    "manifest_id",
+    "registry_revision",
+    "pool_id",
+    "capacity",
+    "assignments",
+    "access_policy"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "2.0"
+    },
+    "environment": {
+      "enum": [
+        "proof",
+        "staging",
+        "production"
+      ]
+    },
+    "manifest_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 150
+    },
+    "registry_revision": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "pool_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 150
+    },
+    "capacity": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "assignments": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "placement_id",
+          "book_id",
+          "chapter_id",
+          "slot",
+          "title",
+          "page",
+          "print_state",
+          "media_state",
+          "payload"
+        ],
+        "properties": {
+          "placement_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 150
+          },
+          "book_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 150
+          },
+          "chapter_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 150
+          },
+          "slot": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 150
+          },
+          "page": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "print_state": {
+            "enum": [
+              "proof",
+              "approved",
+              "blocked"
+            ]
+          },
+          "media_state": {
+            "enum": [
+              "pending",
+              "published",
+              "disabled"
+            ]
+          },
+          "payload": {
+            "type": "string",
+            "minLength": 39,
+            "maxLength": 39,
+            "pattern": "^SIMS1[PST]-[A-F0-9]{32}$"
+          }
+        }
+      }
+    },
+    "access_policy": {
+      "const": "schoolims_scanner_only"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "environment": {
+            "const": "proof"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "assignments": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "payload": {
+                  "type": "string",
+                  "pattern": "^SIMS1T-"
+                },
+                "print_state": {
+                  "enum": [
+                    "proof",
+                    "blocked"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "environment": {
+            "const": "staging"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "assignments": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "payload": {
+                  "type": "string",
+                  "pattern": "^SIMS1S-"
+                },
+                "print_state": {
+                  "enum": [
+                    "proof",
+                    "blocked"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "environment": {
+            "const": "production"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "assignments": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "payload": {
+                  "type": "string",
+                  "pattern": "^SIMS1P-"
+                },
+                "print_state": {
+                  "enum": [
+                    "approved",
+                    "blocked"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

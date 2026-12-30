@@ -39,6 +39,9 @@ test('real SQL golden path: create, verify, activate, resolve, progress, replace
     CREATE TABLE student_enrollments(student_id uuid,class_section_id uuid,academic_year_id uuid,school_id int,deleted_at timestamptz,status text,start_date date,end_date date);
     CREATE FUNCTION pg_advisory_xact_lock(integer) RETURNS void LANGUAGE SQL AS 'SELECT';`);
         await db.exec(fs.readFileSync(new URL('../migrations/20261001_nexmaxx_secure_media_qr.sql', import.meta.url), 'utf8'));
+        await db.exec('CREATE TABLE lms_materials(id uuid PRIMARY KEY,content_url text);');
+        for(const file of ['20261221_nexmaxx_smartqr.sql','20261222_smartqr_scanner_only.sql','20261223_smartqr_video_links.sql','20261224_smartqr_excel.sql','20261225_nexy_read_aloud.sql','20261226_smartqr_lessons.sql','20261227_smartqr_subjects.sql','20261228_smartqr_expand.sql'])
+            await db.exec(fs.readFileSync(new URL('../migrations/'+file,import.meta.url),'utf8'));
         const sql = createSql(db), service = createMediaService(sql, { env,providers:createMediaProviders({env,fetcher:async()=>new Response(JSON.stringify({title:'Test video',type:'video'}))}) }), actor = { actorId: authorId, key: key() };
         const created = await service.create({ title: 'Understanding 5-Digit Numbers', internalName: 'g4-numbers', description: 'See how 5-digit numbers are formed.', durationSeconds: 100, source: { provider: 'youtube', url: 'https://youtu.be/AbCdEfGhI_1?si=tracking' } }, actor);
         assert.equal((await service.create({ title: 'Understanding 5-Digit Numbers', internalName: 'g4-numbers', description: 'See how 5-digit numbers are formed.', durationSeconds: 100, source: { provider: 'youtube', url: 'https://youtu.be/AbCdEfGhI_1?si=tracking' } }, actor)).id, created.id);

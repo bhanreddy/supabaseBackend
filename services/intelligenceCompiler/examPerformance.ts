@@ -76,7 +76,7 @@ export async function compareExamSections(
   const requested = targets.map((target, slot) => ({ ...target, slot }));
   const rows = z.array(cohort).max(2).parse(await db.query(`
     WITH ${schoolDayBounds}, requested AS (
-      SELECT * FROM jsonb_to_recordset($4::jsonb) AS t(slot integer, class_id uuid, section_id uuid, label text)
+      SELECT * FROM jsonb_to_recordset($4::text::jsonb) AS t(slot integer, class_id uuid, section_id uuid, label text)
     ), effective AS (
       SELECT request.slot, request.label, e.id AS exam_id, e.name AS exam, e.results_published_at,
         (e.results_published_at AT TIME ZONE b.tz)::date AS publication_date,

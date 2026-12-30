@@ -9,7 +9,7 @@ class MasteryThresholdService {
   /**
    * Normalize mastery profile or raw input into the canonical decision contract (Phase 1).
    */
-  static normalizeInput(raw) {
+  static normalizeInput(raw, { confidenceInPercent = false } = {}) {
     if (!raw) {
       throw new Error('Mastery input object is required');
     }
@@ -25,21 +25,18 @@ class MasteryThresholdService {
       throw err;
     }
 
-    const masteryScore = Number(raw.mastery_score ?? raw.masteryScore ?? 0);
-    if (masteryScore < 0 || masteryScore > 100) {
-      const err = new Error(`Mastery score must be between 0 and 100. Received: ${masteryScore}`);
-      err.code = 'INVALID_SCORE_RANGE';
-      err.statusCode = 400;
-      throw err;
+    const score = raw.mastery_score ?? raw.masteryScore;
+    const masteryScore = score == null || String(score).trim() === '' ? null : Number(score);
+    const confidenceScore = Number(raw.confidence_score ?? raw.confidenceScore ?? raw.confidence ?? 0);
+    const evidenceCount = Number(raw.evidence_count ?? raw.evidenceCount ?? 0);
+    if ((masteryScore !== null && (!Number.isFinite(masteryScore) || masteryScore < 0 || masteryScore > 100))
+        || !Number.isFinite(confidenceScore) || confidenceScore < 0 || confidenceScore > 100
+        || !Number.isSafeInteger(evidenceCount) || evidenceCount < 0) {
+      throw Object.assign(new Error('Invalid mastery evidence'), { statusCode: 400, code: 'INVALID_SCORE_RANGE' });
     }
-
-    const confidenceScore = Number(raw.confidence_score ?? raw.confidenceScore ?? (raw.confidence ? raw.confidence : 0));
-    // Normalize confidence to 0.0 - 1.0 range if provided as 0 - 100
-    const normalizedConfidence = confidenceScore > 1.0 ? confidenceScore / 100 : confidenceScore;
-
-    const evidenceCount = parseInt(raw.evidence_count ?? raw.evidenceCount ?? 0, 10);
-    const recentScore = raw.recent_score !== undefined ? Number(raw.recent_score) : (raw.recentScore !== undefined ? Number(raw.recentScore) : masteryScore);
-    const historicalScore = raw.historical_score !== undefined ? Number(raw.historical_score) : (raw.historicalScore !== undefined ? Number(raw.historicalScore) : masteryScore);
+    const normalizedConfidence = confidenceInPercent || confidenceScore > 1 ? confidenceScore / 100 : confidenceScore;
+    const recentScore = raw.recent_score ?? raw.recentScore ?? masteryScore;
+    const historicalScore = raw.historical_score ?? raw.historicalScore ?? masteryScore;
 
     return {
       school_id: schoolId,
@@ -47,12 +44,12 @@ class MasteryThresholdService {
       competency_id: String(competencyId),
       competency_code: raw.competency_code || raw.competency_id || null,
       competency_name: raw.competency_name || raw.name || null,
-      mastery_score: Math.round(masteryScore * 100) / 100,
+      mastery_score: masteryScore === null || !evidenceCount ? null : Math.round(masteryScore * 100) / 100,
       confidence_score: Math.round(normalizedConfidence * 1000) / 1000,
       evidence_count: Math.max(0, evidenceCount),
-      recent_score: Math.round(recentScore * 100) / 100,
-      historical_score: Math.round(historicalScore * 100) / 100,
-      last_evidence_at: raw.last_evidence_at || raw.last_measured_at || new Date().toISOString(),
+      recent_score: recentScore == null ? null : Math.round(recentScore * 100) / 100,
+      historical_score: historicalScore == null ? null : Math.round(historicalScore * 100) / 100,
+      last_evidence_at: raw.last_evidence_at || raw.last_measured_at || null,
       algorithm_version: raw.algorithm_version || REMEDIATION_RULES.algorithmVersion
     };
   }
@@ -65,11 +62,11 @@ class MasteryThresholdService {
     const minEvidence = REMEDIATION_RULES.minimumEvidenceCount;
     const minConfidence = REMEDIATION_RULES.minimumConfidence;
 
-    if (normalizedInput.evidence_count < minEvidence) {
+    if (normalizedInput.mastery_score == null || normalizedInput.evidence_count < minEvidence) {
       return {
         sufficient: false,
         reason: REMEDIATION_RULES.reasonCodes.INSUFFICIENT_EVIDENCE,
-        details: `Evidence count (${normalizedInput.evidence_count}) is below minimum requirement (${minEvidence})`
+        details: normalizedInput.mastery_score == null ? 'Mastery has not been measured' : `Evidence count (${normalizedInput.evidence_count}) is below minimum requirement (${minEvidence})`
       };
     }
 
@@ -90,7 +87,7 @@ class MasteryThresholdService {
    * Core Mastery Classification (Phase 6).
    */
   static classifyMasteryState(score, isSufficient = true) {
-    if (!isSufficient) {
+    if (!isSufficient || score == null) {
       return 'UNKNOWN';
     }
 

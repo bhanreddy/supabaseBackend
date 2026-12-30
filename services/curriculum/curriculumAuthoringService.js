@@ -1,3 +1,4 @@
+import { validateBookLinks } from './pageLinks.js';
 import crypto from 'node:crypto';
 import { checksumOf, parseChapterFramework } from './chapterFrameworkSchema.js';
 import { sealRelease } from './releaseManifestService.js';
@@ -1220,6 +1221,7 @@ async function cloneVersionContent(tx, sourceVersionId, targetVersionId, interna
       await tx`INSERT INTO public.curriculum_layout_revisions(book_id,master_chapter_id,revision,layout_schema_version,layout,checksum,content_document_id,content_edit_version,content_checksum,actor_internal_user_id)
         VALUES(${bookId},${chapterId},1,${layout.layoutSchemaVersion},${tx.json(layout)},${checksumOf(layout)},${content.id},1,${content.checksum},${internalUserId})`;
     }
+    await validateBookLinks(tx,bookId,document);
   }
   if(books.length)await tx`UPDATE public.curriculum_versions SET publication_profile='BOOK' WHERE id=${targetVersionId}`;
 

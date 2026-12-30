@@ -16,7 +16,7 @@ Staff Attendance V2 replaces local, non-verifiable device authentication with a 
 - Native biometric-protected signing on Android (`BIOMETRIC_STRONG` + `AndroidKeyStore`) and iOS (Touch ID / Face ID + Secure Enclave).
 - Hardware key invalidation on biometric enrollment changes (`setInvalidatedByBiometricEnrollment(true)` / `kSecAccessControlBiometryCurrentSet`).
 - 1-to-1 Device Ownership: One approved mobile device per canonical staff person; one canonical staff owner per approved mobile device.
-- Cross-staff login, account-restore, and account-switch blocking on registered mobile app installations.
+- Multiple staff can sign in, restore sessions and switch accounts on one installation. A pending or approved registration reserves that installation for one person's geofenced attendance.
 - Immediate revocation enforcement taking effect even with active, unexpired JWT sessions.
 - Server-side geofencing using fresh foreground GPS with accuracy and boundary uncertainty validation.
 - Single-use challenge-response protocol with RFC 8785 deterministic canonical payload serialization and ECDSA P-256 signature verification.
@@ -42,7 +42,7 @@ Staff Attendance V2 replaces local, non-verifiable device authentication with a 
 | Threat | Attack Vector | Mitigation in Staff Attendance V2 | Platform Limitation / Residual Risk |
 | :--- | :--- | :--- | :--- |
 | **Credential Sharing** | Teacher gives email/password or JWT to colleague. | Attendance signing requires the private key residing inside the physical phone's secure hardware. Only the registered phone can sign. | Colleague cannot mark attendance without physical possession of the registered phone. |
-| **Device Sharing / Multi-Staff Login** | Teacher A lets Teacher B log in on Teacher A's phone to mark attendance. | Mobile client and backend enforce: One active device registration per mobile install. Another staff identity cannot log in, restore, or switch on that phone. | Multiple non-staff family roles belonging to the *same* person remain permitted. |
+| **Shared phones** | Teacher B signs in on Teacher A's registered phone and tries to mark attendance. | Teacher B can use their own account. The server rejects a second registration and requires an approved phone linked to the person marking attendance. | A pending registration reserves the phone even before approval. Only the approved owner can check in or out. |
 | **Replay Attacks** | Attacker intercepts a valid attendance payload and signature, then re-submits later. | Every submission requires a single-use crypto-random challenge (TTL: 60s). Challenges are consumed atomically in the database upon acceptance. | Replayed challenges are rejected immediately with 401/409. |
 | **Payload Tampering** | Attacker alters GPS coordinates or action after biometric prompt. | Biometric prompt authorizes signing over the *exact* canonical payload (including coordinates, timestamp, action, challenge, and registration ID). | Any altered byte causes ECDSA signature verification failure. |
 | **GPS Coordinate Spoofing** | Attacker uses mock location apps or developer options to fake campus location. | Server validates: mock location provider flags, location age (≤ 30s), accuracy (≤ 50m), coordinate sanity. | Signatures protect payload integrity, not absolute physical truth. Play Integrity / App Attest layered where supported. |
@@ -56,7 +56,7 @@ Staff Attendance V2 replaces local, non-verifiable device authentication with a 
 - **Curve & Algorithm:** NIST P-256 (`secp256r1`) ECDSA with SHA-256 digest.
 - **Dual-Key Model:**
   1. `Attendance Key`: Biometric-bound key generated in `AndroidKeyStore` / iOS Secure Enclave. Requires fresh biometric confirmation for every signature operation. Timeouts set to 0. Invalidated on biometric changes.
-  2. `Device Session Key`: Hardware-backed keystore key without per-operation biometric prompt. Used to authenticate routine session renewal and prove device ownership to API endpoints.
+  2. `Device Session Key`: Hardware-backed keystore key without per-operation biometric prompt. Used to prove possession during attendance registration, challenge and verification.
 - **Platform Implementations:**
   - Android: `StaffBiometricsModule.kt` using `androidx.biometric.BiometricPrompt` with `CryptoObject` and `BiometricManager.Authenticators.BIOMETRIC_STRONG`. Weak face unlock and device credentials (passcode/PIN/pattern) are explicitly forbidden.
   - iOS: `StaffBiometricsModule.swift` using `SecKeyCreateRandomKey` with `kSecAttrTokenIDSecureEnclave` and `SecAccessControlCreateWithFlags(.biometryCurrentSet | .privateKeyUsage)`. `NSFaceIDUsageDescription` added to Info.plist.
@@ -208,7 +208,7 @@ To eliminate ambiguity across platforms, payload fields are sorted lexicographic
 
 ### 7.1 Automated Test Suite (`tests/staffAttendanceV2.test.js` & `src/services/staffAttendanceV2.test.ts`)
 - Device ownership uniqueness constraints and concurrent registration races.
-- Cross-staff login, restore, and switch prevention on registered mobile installations.
+- Successful staff login, restore and switching on a shared installation, with duplicate enrollment and use of another person's attendance registration rejected.
 - Immediate revocation enforcement and middleware cache eviction.
 - Canonical JSON serialization and ECDSA P-256 signature verification.
 - Tampered payload rejection (coordinate, action, or challenge modification).

@@ -1,4 +1,4 @@
-import { readStaffDevicePublicKey } from '../utils/staffDeviceHeaders.js';
+import { createHash as sessionHash } from 'node:crypto';
 import express from 'express';
 import { sendSuccess } from '../utils/apiResponse.js';
 import { supabase, supabaseAdmin, createRequestAuthClient } from '../db.js';
@@ -15,7 +15,6 @@ import {
   registerDeviceSession,
   switchActiveContext,
 } from '../services/accessContextService.js';
-import { checkDeviceOwnershipConflict } from '../services/staffDeviceService.js';
 import {
   exchangeLoginQrForSession,
   revokeLoginQrForUser,
@@ -129,21 +128,6 @@ async function recordQrLoginAttempt(req, { success, code, userId = null, credent
 /** OPT-20: short TTL cache for staff class_section_id (rarely changes mid-session). */
 const _authSectionCache = new Map();
 
-async function rejectConflictingStaffInstallation(req, res, personId, hasStaffProfile) {
-  if (!hasStaffProfile || !personId) return false;
-  const installationId = req.headers['x-device-id'] || null;
-  const publicKey = readStaffDevicePublicKey(req.headers);
-  if (!installationId && !publicKey) return false;
-  const conflict = await checkDeviceOwnershipConflict(publicKey, personId, installationId);
-  if (!conflict?.conflict) return false;
-  res.status(409).json({
-    error: 'This mobile installation is registered to another staff member. Multi-staff login is not permitted.',
-    code: 'DEVICE_OWNED_BY_ANOTHER_STAFF',
-  });
-  return true;
-}
-
-
 async function getActiveAcademicYearIdForSchool(schoolId) {
   const [y] = await sql`
     SELECT id FROM academic_years
@@ -250,9 +234,6 @@ router.post('/login', asyncHandler(async (req, res) => {
     return res.status(403).json({ error: 'User does not belong to this school', code: 'SCHOOL_MISMATCH' });
   }
 
-  // Device ownership check: prevent non-owner staff from using this mobile install
-  if (await rejectConflictingStaffInstallation(req, res, dbUser.person_id, dbUser.has_staff_profile)) return;
-
   // Check for Class/Section Assignment
   let classSectionId = null;
   if (dbUser.has_staff_profile && dbUser.staff_id) {
@@ -324,6 +305,14 @@ router.post('/logout', requireAuth, asyncHandler(async (req, res) => {
     return res.status(400).json({ error: 'No session to logout' });
   }
 
+  if (process.env.SMARTQR_ENV && req.user?.internal_id) {
+    const hash = sessionHash('sha256').update(authHeader.split(' ')[1]).digest('hex');
+    await sql`WITH revoked AS (
+      INSERT INTO smartqr_signouts(auth_hash,user_id) VALUES(${hash},${req.user.internal_id})
+      ON CONFLICT DO NOTHING RETURNING auth_hash
+    ) UPDATE media_playback_sessions s SET closed_at=clock_timestamp()
+      FROM smartqr_challenges c WHERE c.id=s.challenge_id AND c.auth_hash=${hash} AND s.closed_at IS NULL`;
+  }
   const { error } = await supabaseAdmin.auth.admin.signOut(authHeader.split(' ')[1], 'local');
 
   if (error) {
@@ -393,9 +382,6 @@ router.post('/validate-school-user', asyncHandler(async (req, res) => {
   if (String(dbUser.school_id) !== String(req.schoolId)) {
     return res.status(403).json({ error: 'User does not belong to this school', code: 'SCHOOL_MISMATCH' });
   }
-
-  // Device ownership check: prevent non-owner staff from using this mobile install
-  if (await rejectConflictingStaffInstallation(req, res, dbUser.person_id, dbUser.has_staff_profile)) return;
 
   // Update last login
   await sql`UPDATE users SET last_login_at = NOW() WHERE id = ${req.user.id}
@@ -878,7 +864,6 @@ router.post('/contexts/switch', requireAuth, asyncHandler(async (req, res) => {
     return res.status(400).json({ error: 'context_id is required' });
   }
 
-  // Prevent context switch if this mobile device is registered to another staff member
   try {
     const result = await switchActiveContext(req.user.id, deviceId, contextId, {
       ip: req.ip,

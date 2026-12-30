@@ -4,7 +4,19 @@
  * student admission-number matrices, QR header specifications, and printable SVG/HTML.
  */
 
+import QRCode from 'qrcode';
+import { OmrUserError } from './omrErrors.js';
+
 export const TEMPLATE_PRESETS = {
+  A4_25Q_4OPT: {
+    code: 'A4_25Q_4OPT_V1', name: 'Slip Test 25-Question MCQ (4 Options)',
+    totalQuestions: 25, optionsPerQuestion: 4, options: ['A', 'B', 'C', 'D'],
+    answerType: 'mcq_single', layoutType: 'portrait', pageSize: 'A4',
+    dimensions: { width: 1654, height: 2338 }, columns: 2, questionsPerColumn: 13,
+    hasRollNumberGrid: true, rollNumberDigits: 6, hasQrHeader: true,
+    markers: { size: 48, margin: 60, type: 'square' },
+    bubble: { radius: 24, optionSpacing: 106, questionSpacing: 108 },
+  },
   A4_20Q_4OPT: {
     code: 'A4_20Q_4OPT_V1',
     name: 'Quick Assessment 20-Question MCQ',
@@ -139,9 +151,10 @@ export const TEMPLATE_PRESETS = {
 
 export function resolveTemplatePreset(templateConfig = {}) {
   const code = templateConfig.code || templateConfig.templateCode;
-  return Object.values(TEMPLATE_PRESETS).find((p) => p.code === code)
-    || TEMPLATE_PRESETS[code]
-    || TEMPLATE_PRESETS.A4_50Q_4OPT;
+  const preset = Object.values(TEMPLATE_PRESETS).find(p => p.code === code)
+    ?? (Object.hasOwn(TEMPLATE_PRESETS, code) ? TEMPLATE_PRESETS[code] : undefined);
+  if (!preset) throw new OmrUserError('Unsupported OMR template. Select a registered layout.', 422, 'UNKNOWN_TEMPLATE');
+  return preset;
 }
 
 /**
@@ -174,15 +187,15 @@ export function calculateTemplateGeometry(templateConfig) {
   };
 
   // 2. Header & QR Area
-  const qrSize = 92;
+  const qrSize = 258;
   const header = {
     x: contentLeft,
     y: margin + 8,
     width: contentWidth,
     height: 108,
     qr: {
-      x: contentRight - qrSize,
-      y: margin + 8,
+      x: contentRight - qrSize - 12,
+      y: margin + 188,
       size: qrSize
     }
   };
@@ -236,10 +249,11 @@ export function calculateTemplateGeometry(templateConfig) {
   const naturalSpacing = questionRows <= 1
     ? minQuestionSpacing
     : availableQuestionSpan / (questionRows - 1);
-  const questionSpacing = Math.max(minQuestionSpacing, Math.min(naturalSpacing, 62));
+  const questionSpacing = Math.max(minQuestionSpacing, Math.min(naturalSpacing, config.totalQuestions === 25 && config.columns === 2 ? 108 : 62));
   const bubbleRadius = Math.min(config.bubble.radius, questionSpacing * 0.38);
   const columnWidth = contentWidth / config.columns;
-  const labelWidth = 52;
+  // Keep a full two-digit label and gap outside the first bubble.
+  const labelWidth = config.code === 'A4_25Q_4OPT_V1' ? 90 : 52;
   const optionSpacing = Math.max(config.bubble.optionSpacing, bubbleRadius * 2 + 16);
 
   const questions = [];
@@ -267,7 +281,7 @@ export function calculateTemplateGeometry(templateConfig) {
       questionNumber: q,
       column: colIndex,
       row: rowIndex,
-      labelX: colStartX + labelWidth - 12,
+      labelX: optionsStartX - bubbleRadius - 8,
       labelY: qY + 5,
       bubbles: optionBubbles
     });
@@ -304,14 +318,15 @@ export function generateSheetSvg({
   sheetId = 'SHT-1001-DEMO',
   examId = 'EXAM-DEMO-01',
   templateCode = 'A4_50Q_4OPT_V1',
-  qrDataUrl = null,
+  qrDataUrl = null, qrPayload = null, classLabel = '', assessmentDate = '',
   studentName = '',
   rollNumber = '',
   admissionNumber = ''
 }) {
   const geom = calculateTemplateGeometry({ code: templateCode });
   const { width, height } = geom.dimensions;
-  const inkedId = String(admissionNumber || rollNumber || '');
+  // Printed identity is the opaque sheet QR. Never truncate a long admission number.
+  const inkedId = String(admissionNumber || (qrPayload ? '' : rollNumber) || '');
 
   let svg = `<?xml version="1.0" encoding="UTF-8"?>
 <svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" xmlns="http://www.w3.org/2000/svg">
@@ -324,7 +339,7 @@ export function generateSheetSvg({
     .sec-title { font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; font-size: 13px; font-weight: 700; fill: #6B7280; letter-spacing: 1.2px; }
     .q-num { font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; font-size: 16px; font-weight: 600; fill: #374151; text-anchor: end; }
     .b-label { font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; font-size: 13px; font-weight: 600; fill: #4B5563; text-anchor: middle; dominant-baseline: central; }
-    .opt-head { font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; font-size: 13px; font-weight: 700; fill: #9CA3AF; text-anchor: middle; }
+    .opt-head { font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; font-size: 15px; font-weight: 700; fill: #374151; text-anchor: middle; }
     .roll-digit-label { font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; font-size: 12px; font-weight: 600; fill: #6B7280; text-anchor: middle; dominant-baseline: central; }
     .hint { font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; font-size: 13px; font-weight: 400; fill: #6B7280; }
     .frame { fill: none; stroke: #E5E7EB; stroke-width: 1.25; }
@@ -339,23 +354,13 @@ export function generateSheetSvg({
     const s = m.size;
     const h = s / 2;
     svg += `  <rect x="${m.x - h}" y="${m.y - h}" width="${s}" height="${s}" class="marker"/>\n`;
-    svg += `  <rect x="${m.x - h * 0.55}" y="${m.y - h * 0.55}" width="${s * 0.55}" height="${s * 0.55}" fill="#FFFFFF"/>\n`;
-    svg += `  <rect x="${m.x - h * 0.25}" y="${m.y - h * 0.25}" width="${s * 0.25}" height="${s * 0.25}" class="marker"/>\n`;
   });
 
-  const headerCenterX = (geom.header.x + geom.header.qr.x - 24) / 2;
+  const headerCenterX = width / 2;
   svg += `  <text x="${headerCenterX}" y="${geom.header.y + 38}" class="title">${escapeXml(schoolName)}</text>\n`;
   svg += `  <line x1="${headerCenterX - 210}" y1="${geom.header.y + 50}" x2="${headerCenterX + 210}" y2="${geom.header.y + 50}" stroke="#E5E7EB" stroke-width="1"/>\n`;
   svg += `  <text x="${headerCenterX}" y="${geom.header.y + 76}" class="subtitle">${escapeXml(examTitle)}</text>\n`;
   svg += `  <text x="${headerCenterX}" y="${geom.header.y + 98}" class="meta-line">OFFICIAL OMR SHEET · DO NOT FOLD</text>\n`;
-
-  if (qrDataUrl) {
-    svg += `  <image href="${qrDataUrl}" x="${geom.header.qr.x}" y="${geom.header.qr.y}" width="${geom.header.qr.size}" height="${geom.header.qr.size}"/>\n`;
-  } else {
-    svg += `  <rect x="${geom.header.qr.x}" y="${geom.header.qr.y}" width="${geom.header.qr.size}" height="${geom.header.qr.size}" rx="4" fill="#FAFAFA" stroke="#E5E7EB" stroke-width="1"/>\n`;
-    svg += `  <text x="${geom.header.qr.x + geom.header.qr.size / 2}" y="${geom.header.qr.y + geom.header.qr.size / 2}" font-family="Helvetica, Arial" font-size="11px" fill="#9CA3AF" text-anchor="middle" dominant-baseline="central">QR</text>\n`;
-  }
-  svg += `  <text x="${geom.header.qr.x + geom.header.qr.size / 2}" y="${geom.header.qr.y + geom.header.qr.size + 16}" font-family="Helvetica, Arial" font-size="11px" fill="#9CA3AF" text-anchor="middle">${escapeXml(sheetId)}</text>\n`;
 
   const infoBoxY = geom.rollGrid.y;
   const infoBoxX = geom.rollGrid.x + geom.rollGrid.width + 24;
@@ -372,14 +377,35 @@ export function generateSheetSvg({
     svg += `  <text x="${infoBoxX + 18}" y="${infoBoxY + 86}" class="meta-val">${escapeXml(studentName)}</text>\n`;
   }
 
-  svg += `  <text x="${infoBoxX + 18}" y="${infoBoxY + 122}" class="meta-label">Exam / code</text>\n`;
-  svg += `  <text x="${infoBoxX + 18}" y="${infoBoxY + 144}" class="meta-val">${escapeXml(examId)}</text>\n`;
-
-  svg += `  <text x="${infoBoxX + 18}" y="${infoBoxY + 180}" class="meta-label">Instructions</text>\n`;
-  svg += `  <text x="${infoBoxX + 18}" y="${infoBoxY + 204}" class="hint">Use a blue or black ballpoint pen, or a 2B pencil.</text>\n`;
-  svg += `  <text x="${infoBoxX + 18}" y="${infoBoxY + 226}" class="hint">Darken the circle fully. Do not tick, cross, or leave a light mark.</text>\n`;
-  svg += `  <text x="${infoBoxX + 18}" y="${infoBoxY + 248}" class="hint">Keep corner markers and the QR area clear of stray marks.</text>\n`;
-  svg += `  <text x="${infoBoxX + 18}" y="${infoBoxY + 270}" class="hint">If you erase, remove the mark completely before filling another option.</text>\n`;
+  const textLine = (offset, content) => {
+    svg += `<text x="${infoBoxX + 18}" y="${infoBoxY + offset}" class="meta-val">${escapeXml(content)}</text>`;
+  };
+  textLine(128, `Class & section   ${classLabel || '________'}       Roll no.   ${rollNumber || '_____'}`);
+  textLine(164, `Admission no.   ${admissionNumber || '___________'}       Date   ${assessmentDate || '___________'}`);
+  for (const [i, label] of ['Present', 'Absent'].entries()) {
+    const x = infoBoxX + 18 + i * 136;
+    svg += `<rect x="${x}" y="${infoBoxY + 190}" width="18" height="18" fill="white" stroke="#111827"/>
+      <text class="meta-val" x="${x+26}" y="${infoBoxY+205}">${label}</text>`;
+  }
+  textLine(252, 'Fill one circle fully per question. Use dark blue or black ink.');
+  textLine(286, 'Keep the four corner squares and QR code clear.');
+  textLine(320, 'Print on matte A4 at 100% scale. Keep folds outside the grid.');
+  textLine(356, `${geom.totalQuestions} questions   /   ${geom.options.join('   ')}`);
+  const qr = geom.header.qr;
+  if (qrPayload) {
+    const { modules } = QRCode.create(qrPayload, { errorCorrectionLevel: 'M' });
+    const scale = qr.size / (modules.size + 8);
+    let path = '';
+    for (let y = 0; y < modules.size; y++) {
+      for (let x = 0; x < modules.size; x++) {
+        if (modules.get(y, x)) path += `M${x+4} ${y+4}h1v1h-1z`;
+      }
+    }
+    svg += `<g transform="translate(${qr.x} ${qr.y}) scale(${scale})"><path fill="#000" shape-rendering="crispEdges" d="${path}"/></g>`;
+  } else if (qrDataUrl) {
+    svg += `<image href="${escapeXml(qrDataUrl)}" x="${qr.x}" y="${qr.y}" width="${qr.size}" height="${qr.size}"/>`;
+  }
+  svg += `<text class="hint" x="${qr.x+qr.size/2}" y="${qr.y+qr.size+20}" text-anchor="middle">${escapeXml(sheetId)}</text>`;
 
   svg += `  <rect x="${geom.rollGrid.x}" y="${geom.rollGrid.y}" width="${geom.rollGrid.width}" height="${geom.rollGrid.height}" rx="6" class="frame"/>\n`;
   svg += `  <text x="${geom.rollGrid.x + geom.rollGrid.width / 2}" y="${geom.rollGrid.y + 26}" class="sec-title" text-anchor="middle">ADMISSION NUMBER</text>\n`;
@@ -412,8 +438,7 @@ export function generateSheetSvg({
   geom.questions.forEach((q) => {
     svg += `  <text x="${q.labelX}" y="${q.labelY}" class="q-num">${q.questionNumber}.</text>\n`;
     q.bubbles.forEach((b) => {
-      svg += `  <circle cx="${b.cx}" cy="${b.cy}" r="${b.radius}" fill="#FFFFFF" stroke="#6B7280" stroke-width="1.2"/>\n`;
-      svg += `  <text x="${b.cx}" y="${b.cy}" class="b-label">${b.option}</text>\n`;
+      svg += `  <circle cx="${b.cx}" cy="${b.cy}" r="${b.radius}" fill="#FFFFFF" stroke="#263247" stroke-width="1.5"/>\n`;
     });
   });
 
@@ -491,9 +516,9 @@ ${pages}
 }
 
 function parseRollDigits(rollNumber, columns = 6) {
-  const digits = String(rollNumber ?? '').replace(/\D/g, '');
-  if (!digits) return [];
-  return digits.padStart(columns, '0').slice(-columns).split('').map((d) => Number(d));
+  const digits = String(rollNumber ?? '');
+  if (!/^\d+$/.test(digits) || digits.length > columns) return [];
+  return digits.padStart(columns, '0').split('').map((d) => Number(d));
 }
 
 /**

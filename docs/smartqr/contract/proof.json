@@ -1,0 +1,22 @@
+{
+  "schema_version": "2.0",
+  "environment": "proof",
+  "manifest_id": "proof-only-0001",
+  "registry_revision": 1,
+  "pool_id": "proof-class5-science-ed1",
+  "capacity": 50,
+  "assignments": [
+    {
+      "placement_id": "demo-stable-anchor-001",
+      "book_id": "DEMO-SCIENCE-05",
+      "chapter_id": "DEMO-PLANT-LIFE",
+      "slot": 1,
+      "title": "How leaves make food",
+      "page": 12,
+      "print_state": "proof",
+      "media_state": "pending",
+      "payload": "SIMS1T-4A29C176E5BC43F18246FD90A12E5738"
+    }
+  ],
+  "access_policy": "schoolims_scanner_only"
+}

@@ -135,6 +135,18 @@ async function insertComplaint(req, {
   return complaint;
 }
 
+async function complaintAuthorName() {
+  const [directory] = await sql`
+    SELECT to_regclass('public.internal_users') IS NOT NULL AS installed
+  `;
+  const authorName = directory.installed ? sql`
+    COALESCE(raiser.display_name, CASE WHEN EXISTS (
+      SELECT 1 FROM public.internal_users WHERE id = c.raised_by
+    ) THEN 'NexSyrus Support' END)
+  ` : sql`raiser.display_name`;
+  return { authorName };
+}
+
 /**
  * GET /complaints
  * List complaints (own complaints for regular users, all for admin)
@@ -145,26 +157,27 @@ router.get('/', requirePermission('complaints.view'), asyncHandler(async (req, r
 
   const isAdmin = req.user?.roles.includes('admin');
 
+  const { authorName } = await complaintAuthorName();
   let complaints;
   if (isAdmin) {
     complaints = await sql`
       SELECT 
         c.id, c.ticket_no, c.title, c.title_te, c.description, c.description_te, c.category, c.priority, c.status,
         c.resolution, c.resolution_te,
-        c.created_at, c.resolved_at, c.raised_for_student_id,
-        raiser.display_name as raised_by_name,
+        c.created_at, c.resolved_at, s.id as raised_for_student_id,
+        ${authorName} as raised_by_name,
         assignee.display_name as assigned_to_name,
         sp.display_name as student_name,
         s.admission_no as student_admission_no,
         sp.photo_url as student_photo_url
       FROM complaints c
-      JOIN users u ON c.raised_by = u.id
-      JOIN persons raiser ON u.person_id = raiser.id
-      LEFT JOIN users au ON c.assigned_to = au.id
-      LEFT JOIN persons assignee ON au.person_id = assignee.id
-      LEFT JOIN students s ON c.raised_for_student_id = s.id
-      LEFT JOIN persons sp ON s.person_id = sp.id
-      WHERE c.school_id = ${req.schoolId}
+      LEFT JOIN users u ON c.raised_by = u.id AND u.school_id = c.school_id
+      LEFT JOIN persons raiser ON u.person_id = raiser.id AND raiser.school_id = c.school_id
+      LEFT JOIN users au ON c.assigned_to = au.id AND au.school_id = c.school_id
+      LEFT JOIN persons assignee ON au.person_id = assignee.id AND assignee.school_id = c.school_id
+      LEFT JOIN students s ON c.raised_for_student_id = s.id AND s.school_id = c.school_id
+      LEFT JOIN persons sp ON s.person_id = sp.id AND sp.school_id = c.school_id
+      WHERE c.school_id = ${req.schoolId} AND c.deleted_at IS NULL
         ${status ? sql`AND c.status = ${status}` : sql``}
         ${category ? sql`AND c.category = ${category}` : sql``}
       ORDER BY c.created_at DESC
@@ -177,17 +190,17 @@ router.get('/', requirePermission('complaints.view'), asyncHandler(async (req, r
       SELECT 
         c.id, c.ticket_no, c.title, c.title_te, c.description, c.description_te, c.category, c.priority, c.status,
         c.resolution, c.resolution_te,
-        c.created_at, c.resolved_at, c.raised_for_student_id,
-        raiser.display_name as raised_by_name,
+        c.created_at, c.resolved_at, s.id as raised_for_student_id,
+        ${authorName} as raised_by_name,
         sp.display_name as student_name,
         s.admission_no as student_admission_no,
         sp.photo_url as student_photo_url
       FROM complaints c
-      JOIN users u ON c.raised_by = u.id
-      JOIN persons raiser ON u.person_id = raiser.id
-      LEFT JOIN students s ON c.raised_for_student_id = s.id
-      LEFT JOIN persons sp ON s.person_id = sp.id
-      WHERE c.school_id = ${req.schoolId}
+      LEFT JOIN users u ON c.raised_by = u.id AND u.school_id = c.school_id
+      LEFT JOIN persons raiser ON u.person_id = raiser.id AND raiser.school_id = c.school_id
+      LEFT JOIN students s ON c.raised_for_student_id = s.id AND s.school_id = c.school_id
+      LEFT JOIN persons sp ON s.person_id = sp.id AND sp.school_id = c.school_id
+      WHERE c.school_id = ${req.schoolId} AND c.deleted_at IS NULL
         AND (c.raised_by = ${req.user.internal_id} ${studentId ? sql`OR c.raised_for_student_id = ${studentId}` : sql``})
         ${status ? sql`AND c.status = ${status}` : sql``}
       ORDER BY c.created_at DESC
@@ -205,25 +218,29 @@ router.get('/', requirePermission('complaints.view'), asyncHandler(async (req, r
 router.get('/:id', requirePermission('complaints.view'), asyncHandler(async (req, res) => {
   const { id } = req.params;
 
+  const { authorName } = await complaintAuthorName();
   const [complaint] = await sql`
-    SELECT 
-      c.*,
-      raiser.display_name as raised_by_name,
+    SELECT
+      c.id, c.school_id, c.ticket_no, c.title, c.title_te, c.description, c.description_te,
+      c.category, c.priority, c.status, c.resolution, c.resolution_te,
+      c.created_at, c.updated_at, c.resolved_at, c.deleted_at,
+      u.id as raised_by, au.id as assigned_to, ru.id as resolved_by, s.id as raised_for_student_id,
+      ${authorName} as raised_by_name,
       assignee.display_name as assigned_to_name,
       resolver.display_name as resolved_by_name,
       s.admission_no as student_admission_no,
       sp.display_name as student_name,
       sp.photo_url as student_photo_url
     FROM complaints c
-    JOIN users u ON c.raised_by = u.id
-    JOIN persons raiser ON u.person_id = raiser.id
-    LEFT JOIN users au ON c.assigned_to = au.id
-    LEFT JOIN persons assignee ON au.person_id = assignee.id
-    LEFT JOIN users ru ON c.resolved_by = ru.id
-    LEFT JOIN persons resolver ON ru.person_id = resolver.id
-    LEFT JOIN students s ON c.raised_for_student_id = s.id
-    LEFT JOIN persons sp ON s.person_id = sp.id
-    WHERE c.id = ${id} AND c.school_id = ${req.schoolId}
+    LEFT JOIN users u ON c.raised_by = u.id AND u.school_id = c.school_id
+    LEFT JOIN persons raiser ON u.person_id = raiser.id AND raiser.school_id = c.school_id
+    LEFT JOIN users au ON c.assigned_to = au.id AND au.school_id = c.school_id
+    LEFT JOIN persons assignee ON au.person_id = assignee.id AND assignee.school_id = c.school_id
+    LEFT JOIN users ru ON c.resolved_by = ru.id AND ru.school_id = c.school_id
+    LEFT JOIN persons resolver ON ru.person_id = resolver.id AND resolver.school_id = c.school_id
+    LEFT JOIN students s ON c.raised_for_student_id = s.id AND s.school_id = c.school_id
+    LEFT JOIN persons sp ON s.person_id = sp.id AND sp.school_id = c.school_id
+    WHERE c.id = ${id} AND c.school_id = ${req.schoolId} AND c.deleted_at IS NULL
   `;
 
   if (!complaint) {
@@ -345,7 +362,7 @@ router.put('/:id', requireAuth, asyncHandler(async (req, res) => {
   const { status, priority, assigned_to, resolution } = req.body;
 
   // C2 FIX: Add school_id filter to complaint ownership check
-  const [existing] = await sql`SELECT raised_by, status FROM complaints WHERE id = ${id} AND school_id = ${req.schoolId}`;
+  const [existing] = await sql`SELECT raised_by, status FROM complaints WHERE id = ${id} AND school_id = ${req.schoolId} AND deleted_at IS NULL`;
   if (!existing) {
     return res.status(404).json({ error: 'Complaint not found' });
   }
@@ -360,6 +377,17 @@ router.put('/:id', requireAuth, asyncHandler(async (req, res) => {
   // Only admin can change status to resolved/closed or assign
   if (!isAdmin && (status === 'resolved' || status === 'closed' || assigned_to)) {
     return res.status(403).json({ error: 'Only admin can resolve or assign complaints' });
+  }
+
+  if (assigned_to !== undefined && assigned_to !== null) {
+    if (typeof assigned_to !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(assigned_to)) {
+      return res.status(400).json({ error: 'Invalid assignee' });
+    }
+    const [assignee] = await sql`
+      SELECT id FROM users
+      WHERE id = ${assigned_to} AND school_id = ${req.schoolId} AND deleted_at IS NULL
+    `;
+    if (!assignee) return res.status(400).json({ error: 'Assignee must belong to this school' });
   }
 
   let resolved_by = null;
@@ -390,9 +418,11 @@ router.put('/:id', requireAuth, asyncHandler(async (req, res) => {
       resolution_te = ${sql_resolution_te},
       resolved_by = COALESCE(${resolved_by ?? null}, resolved_by),
       resolved_at = ${status === 'resolved' || status === 'closed' ? sql`NOW()` : sql`resolved_at`}
-    WHERE id = ${id} AND school_id = ${req.schoolId}
+    WHERE id = ${id} AND school_id = ${req.schoolId} AND deleted_at IS NULL
     RETURNING *
   `;
+
+  if (!updated) return res.status(404).json({ error: 'Complaint not found' });
 
   // Send COMPLAINT_RESPONSE notification to student + parents when resolved/closed
   if (status === 'resolved' || status === 'closed') {

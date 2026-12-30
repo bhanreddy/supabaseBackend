@@ -207,7 +207,8 @@ router.get('/status/today', requireAuth, selfAttendanceAccess({ delegatedRead: t
     req.schoolId,
     staff.id,
     req.user.person_id,
-    readStaffDevicePublicKey(req.headers)
+    readStaffDevicePublicKey(req.headers),
+    req.headers['x-device-id'] || null
   );
   return sendSuccess(res, req.schoolId, status);
 }));

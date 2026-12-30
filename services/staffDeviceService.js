@@ -86,17 +86,9 @@ export async function registerDevice({
   return sql.begin(async (tx) => {
     await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`staff-installation:${installationId}`}, 0))`;
 
-    const [ownershipConflict] = await tx`
-      SELECT id, canonical_person_id
-      FROM staff_device_registrations
-      WHERE (device_session_public_key = ${deviceSessionPublicKey}
-          OR installation_id = ${installationId})
-        AND status IN ('pending', 'approved')
-        AND canonical_person_id <> ${canonicalPersonId}
-      LIMIT 1
-    `;
-    if (ownershipConflict) {
-      const err = new Error('This mobile installation is already registered to another staff member');
+    const ownership = await checkDeviceOwnershipConflict(deviceSessionPublicKey, canonicalPersonId, installationId, tx);
+    if (ownership.conflict) {
+      const err = new Error('This phone is registered for another staff member’s attendance. Use your own phone to register.');
       err.code = 'DEVICE_OWNED_BY_ANOTHER_STAFF';
       throw err;
     }
@@ -348,13 +340,13 @@ export async function revokeDeviceRegistration(registrationId, adminUserId, scho
 }
 
 /**
- * Check whether a mobile device is bound to another staff member.
- * Used during login, restore, and account switching.
+ * Pending and approved registrations reserve a phone for personal attendance.
+ * Staff can still sign in and switch accounts on a shared phone.
  */
-export async function checkDeviceOwnershipConflict(deviceSessionPublicKey, incomingPersonId, installationId = null) {
+export async function checkDeviceOwnershipConflict(deviceSessionPublicKey, incomingPersonId, installationId = null, db = sql) {
   if ((!deviceSessionPublicKey && !installationId) || !incomingPersonId) return { conflict: false };
 
-  const [activeReg] = await sql`
+  const [activeReg] = await db`
     SELECT id, canonical_person_id, staff_id
     FROM staff_device_registrations
     WHERE (device_session_public_key = ${deviceSessionPublicKey}
@@ -423,7 +415,7 @@ export async function enforceStaffDeviceProof({
   }
 
   if (!publicKey || publicKey !== approved.device_session_public_key) {
-    const err = new Error('This staff account must be used from its approved mobile device');
+    const err = new Error('Use your approved phone to mark attendance.');
     err.code = 'DEVICE_PROOF_REQUIRED';
     throw err;
   }

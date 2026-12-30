@@ -4,8 +4,45 @@ import { readFile } from 'node:fs/promises';
 import { operations } from '../../../dist/intelligenceCompiler/planner.js';
 import { capabilities } from '../../../dist/intelligenceCompiler/engine.js';
 import { compile } from '../../../dist/intelligenceCompiler/parser.js';
+import { saveContext } from '../../../dist/intelligenceCompiler/conversation.js';
+import { getTallies, resolveScopes } from '../../../dist/intelligenceCompiler/repository.js';
 import { intent, outputFormats, replySchema } from '../../../dist/intelligenceCompiler/wireSchema.js';
 import { resolveSchoolDay, resolveSchoolDays } from '../../workingDayResolver.js';
+
+test('Copilot binds serialized conversation state as text before converting it to JSONB', async () => {
+  const today = '2026-11-11';
+  const { ir } = compile('count absent today', today);
+  const id = '00000000-0000-4000-8000-000000000001';
+  let calls = 0;
+  await saveContext({ query: async (text, parameters) => {
+    calls++;
+    // The deployed driver infers parameter types from the statement. A JSONB-typed
+    // parameter would encode this string again and violate the state object constraint.
+    assert.match(text, /state = \$4::text::jsonb/);
+    assert.deepEqual(JSON.parse(parameters[3]), ir);
+    return [];
+  } }, { schoolId: 1, userId: id }, id, ir, id);
+  assert.equal(calls, 1);
+});
+
+test('Copilot binds serialized attendance targets and class filters as text', async () => {
+  const range = { from: '2026-11-11', to: '2026-11-11' };
+  const schoolWide = { class_id: null, section_id: null, label: 'School' };
+  const tableCounts = { slot: 0, records: 0, present: 0, absent: 0, late: 0, half_day: 0 };
+  const plan = [
+    { slot: 2, rows: [] },
+    { slot: 4, rows: [tableCounts] },
+  ];
+  const db = { query: async (statement, parameters) => {
+    const { slot, rows } = plan.shift();
+    assert.ok(statement.includes(`jsonb_to_recordset($${slot}::text::jsonb)`));
+    assert.equal(JSON.parse(parameters[slot - 1])[0].slot, 0);
+    return rows;
+  } };
+  assert.deepEqual(await resolveScopes(db, 1, [{ grade: 7 }], range), [[]]);
+  assert.deepEqual(await getTallies(db, 1, range, [schoolWide]), [tableCounts]);
+  assert.equal(plan.length, 0);
+});
 
 test('registry, wire formats and permission-filtered catalog cover the same operations', () => {
   assert.deepEqual([...intent.options].sort(), Object.keys(operations).sort());

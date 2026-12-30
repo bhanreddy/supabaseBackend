@@ -1,4 +1,6 @@
+import { isDeepStrictEqual } from 'node:util';
 import sql from '../../db.js';
+import RemediationDecisionEngine from './remediationDecisionEngine.js';
 import RemediationRecommendationService from './remediationRecommendationService.js';
 import RemediationContentService from './remediationContentService.js';
 import REMEDIATION_RULES from '../../config/remediationRules.js';
@@ -17,40 +19,48 @@ class RemediationLifecycleService {
     schoolId,
     recommendationId,
     teacherId,
-    notes = null
+    notes = null, db = sql
   }) {
     const numericSchoolId = Number(schoolId);
+    return db.begin(async (tx) => {
+      const [rec] = await tx`
+        SELECT * FROM public.remediation_recommendations
+        WHERE id = ${recommendationId} AND school_id = ${numericSchoolId} FOR UPDATE
+      `;
 
-    const [rec] = await sql`
-      SELECT * FROM public.remediation_recommendations
-      WHERE id = ${recommendationId} AND school_id = ${numericSchoolId}
-    `;
+      if (!rec) {
+        const err = new Error('Recommendation not found');
+        err.code = 'RECOMMENDATION_NOT_FOUND';
+        err.statusCode = 404;
+        throw err;
+      }
 
-    if (!rec) {
-      const err = new Error('Recommendation not found');
-      err.code = 'RECOMMENDATION_NOT_FOUND';
-      err.statusCode = 404;
-      throw err;
-    }
+      if (rec.status !== 'IDENTIFIED') {
+        const err = new Error(`Cannot approve recommendation with status: ${rec.status}`);
+        err.code = 'INVALID_STATE_TRANSITION';
+        err.statusCode = 400;
+        throw err;
+      }
 
-    if (rec.status !== 'IDENTIFIED') {
-      const err = new Error(`Cannot approve recommendation with status: ${rec.status}`);
-      err.code = 'INVALID_STATE_TRANSITION';
-      err.statusCode = 400;
-      throw err;
-    }
+      const fresh = await RemediationDecisionEngine.evaluateCompetency({
+        schoolId: numericSchoolId, studentId: rec.student_id, targetCompetencyId: rec.target_competency_id, db: tx
+      });
+      const snapshot = rec.decision_snapshot || {};
+      if (rec.algorithm_version !== fresh.algorithm_version || rec.recommendation_type !== fresh.decision ||
+          (rec.mastery_score_at_creation == null ? null : Number(rec.mastery_score_at_creation)) !== fresh.target_mastery_score ||
+          Number(rec.confidence_at_creation) !== fresh.confidence_score ||
+          Number(rec.evidence_count_at_creation) !== fresh.evidence_count ||
+          rec.root_gap_competency_id !== (fresh.root_gap?.competency_id ?? null) ||
+          !isDeepStrictEqual(snapshot, fresh) ||
+          fresh.decision === 'CONTINUE_PROGRESSION') {
+        throw Object.assign(new Error('Evidence changed or is unsupported. Re-evaluate before approval.'),
+          { statusCode: 409, code: 'STALE_RECOMMENDATION' });
+      }
+      const targetCompId = fresh.root_gap?.competency_id || fresh.diagnostic_competency_id || rec.target_competency_id;
+      const activitySequence = await RemediationContentService.buildActivitySequence({
+        schoolId: numericSchoolId, competencyId: targetCompId, recommendationType: fresh.decision, db: tx
+      });
 
-    // Determine target competency for assignment (root gap if prerequisite remediation, else target)
-    const targetCompId = rec.root_gap_competency_id || rec.target_competency_id;
-
-    // Generate pedagogical activity sequence
-    const activitySequence = await RemediationContentService.buildActivitySequence({
-      schoolId: numericSchoolId,
-      competencyId: targetCompId,
-      recommendationType: rec.recommendation_type
-    });
-
-    return sql.begin(async (tx) => {
       // 1. Update recommendation to ASSIGNED
       const [updatedRec] = await tx`
         UPDATE public.remediation_recommendations

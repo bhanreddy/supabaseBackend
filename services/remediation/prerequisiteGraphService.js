@@ -128,19 +128,19 @@ class PrerequisiteGraphService {
   /**
    * Get direct active prerequisites for a competency.
    */
-  static async getDirectPrerequisites({ schoolId, competencyId }) {
-    return sql`
+  static async getDirectPrerequisites({ schoolId, competencyId, db = sql }) {
+    return db`
       SELECT cp.*,
              c.code AS prerequisite_code,
              c.name AS prerequisite_name,
              c.category AS prerequisite_category
       FROM public.competency_prerequisites cp
-      JOIN public.competencies c ON c.id = cp.prerequisite_competency_id
+      JOIN public.competencies c ON c.id = cp.prerequisite_competency_id AND c.school_id = cp.school_id
       WHERE cp.school_id = ${Number(schoolId)}
         AND cp.competency_id = ${competencyId}
         AND cp.is_active = true
         AND c.deleted_at IS NULL
-      ORDER BY cp.priority ASC, cp.dependency_weight DESC
+      ORDER BY cp.priority ASC, cp.dependency_weight DESC, cp.prerequisite_competency_id
     `;
   }
 
@@ -148,7 +148,7 @@ class PrerequisiteGraphService {
    * Traverse prerequisite tree recursively up to maxPrerequisiteTraversalDepth.
    * Returns a hierarchical graph of dependencies.
    */
-  static async getPrerequisiteTree({ schoolId, competencyId, maxDepth = REMEDIATION_RULES.maxPrerequisiteTraversalDepth }) {
+  static async getPrerequisiteTree({ schoolId, competencyId, maxDepth = REMEDIATION_RULES.maxPrerequisiteTraversalDepth, db = sql }) {
     const numericSchoolId = Number(schoolId);
     const visited = new Set();
 
@@ -161,7 +161,7 @@ class PrerequisiteGraphService {
 
       const directs = await this.getDirectPrerequisites({
         schoolId: numericSchoolId,
-        competencyId: currentId
+        competencyId: currentId, db
       });
 
       const children = [];

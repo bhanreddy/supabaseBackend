@@ -1,6 +1,13 @@
 import crypto from 'node:crypto';
+import { z } from 'zod';
+import { smartVideoLink } from './sourceLinks.js';
 import { SourceSchema, fail } from './contracts.js';
 import { createR2ObjectStore } from '../content/r2ObjectStore.js';
+// Direct links are permitted only in the SmartQR proposal API. The ordinary
+// catalogue still accepts exactly SourceSchema through its own input boundary.
+const storedSource = z.union([SourceSchema, z.strictObject({
+    provider:z.literal('direct_url'), url:z.string().max(8192), playbackMode:z.enum(['mp4','hls','dash'])
+}).transform(s=>smartVideoLink(s.url,s.playbackMode))]);
 function encryptionKey(env) {
     if (!/^[a-f0-9]{64}$/i.test(env.MEDIA_SOURCE_ENCRYPTION_KEY || ''))
         throw fail(503, 'MEDIA_UNCONFIGURED', 'Media source encryption is not configured.');
@@ -8,7 +15,7 @@ function encryptionKey(env) {
 }
 export function encryptSource(source, env = process.env) {
     const iv = crypto.randomBytes(12), cipher = crypto.createCipheriv('aes-256-gcm', encryptionKey(env), iv);
-    const bytes = Buffer.concat([cipher.update(JSON.stringify(SourceSchema.parse(source)), 'utf8'), cipher.final()]);
+    const bytes = Buffer.concat([cipher.update(JSON.stringify(storedSource.parse(source)), 'utf8'), cipher.final()]);
     return ['v1', iv.toString('base64url'), cipher.getAuthTag().toString('base64url'), bytes.toString('base64url')].join('.');
 }
 export function decryptSource(reference, env = process.env) {
@@ -18,7 +25,7 @@ export function decryptSource(reference, env = process.env) {
             throw Error();
         const decipher = crypto.createDecipheriv('aes-256-gcm', encryptionKey(env), Buffer.from(iv, 'base64url'));
         decipher.setAuthTag(Buffer.from(tag, 'base64url'));
-        return SourceSchema.parse(JSON.parse(Buffer.concat([decipher.update(Buffer.from(bytes, 'base64url')), decipher.final()]).toString('utf8')));
+        return storedSource.parse(JSON.parse(Buffer.concat([decipher.update(Buffer.from(bytes, 'base64url')), decipher.final()]).toString('utf8')));
     }
     catch (e) {
         if (e.code === 'MEDIA_UNCONFIGURED')
@@ -27,7 +34,7 @@ export function decryptSource(reference, env = process.env) {
     }
 }
 export const sourceIdentity = source => {
-    const parsed=SourceSchema.parse(source);
+    const parsed=storedSource.parse(source);
     // Both names use the same configured authorization service; do not let
     // provider aliases create duplicate catalogue identities for one HLS asset.
     const canonical=parsed.provider==='hls'?{...parsed,provider:'external_secure'}:parsed;
@@ -39,7 +46,11 @@ export function createMediaProviders({ env = process.env, objectStoreFactory = (
         let response;
         try { response=await fetcher(`https://www.youtube.com/oembed?url=${encodeURIComponent(`https://www.youtube.com/watch?v=${id}`)}&format=json`,{signal:AbortSignal.timeout(10000),redirect:'error'}); }
         catch { throw fail(503,'SOURCE_UNAVAILABLE','YouTube could not be reached. Retry source validation.'); }
-        if(!response.ok)throw fail(response.status>=500?503:422,'SOURCE_UNAVAILABLE','This YouTube video is unavailable for embedding. Choose another video.');
+        if (response.status===401 || response.status===404)
+            throw fail(422,'SOURCE_UNAVAILABLE','This YouTube video is private, missing or removed.');
+        if (response.status===403)
+            throw fail(422,'SOURCE_UNAVAILABLE','YouTube blocked this embed. Check the video’s embedding settings.');
+        if (!response.ok) throw fail(503,'SOURCE_UNAVAILABLE','YouTube is temporarily unavailable. Retry the preview.');
         const raw=await response.text();
         if(raw.length>16384)throw fail(503,'SOURCE_UNAVAILABLE','YouTube returned invalid video metadata.');
         let data;try{data=JSON.parse(raw);}catch{throw fail(503,'SOURCE_UNAVAILABLE','YouTube returned invalid video metadata.');}

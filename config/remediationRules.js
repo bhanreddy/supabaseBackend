@@ -5,7 +5,7 @@
  */
 
 export const REMEDIATION_RULES = {
-  algorithmVersion: 'remediation-v1',
+  algorithmVersion: 'remediation-v2',
 
   // Evidence Sufficiency Gate
   minimumEvidenceCount: 3,

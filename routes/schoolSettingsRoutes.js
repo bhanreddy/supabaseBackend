@@ -1,3 +1,4 @@
+import { isCampusDesign, schoolPrimaryColor } from '../utils/campus.js';
 import express from 'express';
 import sql from '../db.js';
 import { requireAuth, requirePermission } from '../middleware/auth.js';
@@ -30,6 +31,7 @@ const SETTING_KEYS = [
   'school_board',
   'enable_driver_bus_attendance',
   'result_ranking_method',
+  'campus_design',
   PARENT_PROFILE_PHOTO_SETTING_KEY,
 ];
 
@@ -61,6 +63,8 @@ function buildSettingsPayload(rows, schoolRow) {
     ? 'true'
     : 'false';
 
+  payload.primary_color = schoolPrimaryColor(schoolRow?.primary_color);
+  if (!isCampusDesign(payload.campus_design)) payload.campus_design = 'modern';
   return payload;
 }
 
@@ -92,7 +96,7 @@ router.get(
     `;
 
     const [schoolRow] = await sql`
-      SELECT name, address, logo_url
+      SELECT name, address, logo_url, to_jsonb(schools)->>'primary_color' AS primary_color
       FROM schools
       WHERE id = ${schoolId}
     `;
@@ -126,7 +130,11 @@ router.put(
       });
     }
 
+    if (Object.hasOwn(updates, 'campus_design') && !isCampusDesign(updates.campus_design)) {
+      return res.status(400).json({ error: 'Invalid campus design' });
+    }
     const validKeys = SETTING_KEYS;
+    const validatedEntries = [];
 
     for (const [key, rawValue] of Object.entries(updates)) {
       if (!validKeys.includes(key)) {
@@ -148,6 +156,10 @@ router.put(
         value = normalized;
       }
 
+      validatedEntries.push([key, value]);
+    }
+
+    for (const [key, value] of validatedEntries) {
       // SS2: UPSERT with (school_id, key) unique constraint — no cross-tenant writes possible
       await sql`
         INSERT INTO school_settings (school_id, key, value, updated_at)
@@ -167,7 +179,7 @@ router.put(
     `;
 
     const [schoolRow] = await sql`
-      SELECT name, address, logo_url
+      SELECT name, address, logo_url, to_jsonb(schools)->>'primary_color' AS primary_color
       FROM schools
       WHERE id = ${schoolId}
     `;

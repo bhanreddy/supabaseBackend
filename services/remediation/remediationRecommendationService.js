@@ -16,7 +16,7 @@ class RemediationRecommendationService {
     targetCompetencyId,
     masteryInput = null,
     studentMasteryMap = null,
-    actorId = null
+    actorId = null, db = sql
   }) {
     const numericSchoolId = Number(schoolId);
 
@@ -26,14 +26,14 @@ class RemediationRecommendationService {
       studentId,
       targetCompetencyId,
       masteryInput,
-      studentMasteryMap
+      studentMasteryMap, db
     });
 
     const rootGapId = decisionResult.root_gap ? decisionResult.root_gap.competency_id : null;
 
     // 2. Concurrency and Idempotency Guard (Phase 10)
     // Find any existing active recommendation for this student + target competency
-    const [existing] = await sql`
+    const [existing] = await db`
       SELECT * FROM public.remediation_recommendations
       WHERE school_id = ${numericSchoolId}
         AND student_id = ${studentId}
@@ -42,19 +42,25 @@ class RemediationRecommendationService {
       LIMIT 1
     `;
 
+    // A recalculation must never change the work a teacher has already approved.
+    if (existing && existing.status !== 'IDENTIFIED') {
+      return { recommendation: existing, decision: decisionResult, action: 'KEPT_APPROVED' };
+    }
+
     // If decision is CONTINUE_PROGRESSION (target is now mastered), auto-resolve open recommendation
     if (decisionResult.decision === REMEDIATION_RULES.decisions.CONTINUE_PROGRESSION && existing) {
-      const [resolved] = await sql`
+      const [resolved] = await db`
         UPDATE public.remediation_recommendations
         SET status = 'RESOLVED',
             resolved_at = now(),
-            decision_snapshot = ${sql.json(decisionResult)},
+            decision_snapshot = ${db.json(decisionResult)},
             updated_at = now()
-        WHERE id = ${existing.id}
+        WHERE id = ${existing.id} AND school_id = ${numericSchoolId} AND status = 'IDENTIFIED'
         RETURNING *
       `;
 
-      await this.logAudit({
+      if (!resolved) throw Object.assign(new Error('Recommendation changed. Refresh and retry.'), { statusCode: 409, code: 'STALE_RECOMMENDATION' });
+      await this.logAudit({ tx: db,
         schoolId: numericSchoolId,
         recommendationId: existing.id,
         studentId,
@@ -76,22 +82,24 @@ class RemediationRecommendationService {
 
     if (existing) {
       // Update existing active recommendation rather than creating duplicate (Section 19)
-      const [updated] = await sql`
+      const [updated] = await db`
         UPDATE public.remediation_recommendations
         SET root_gap_competency_id = ${rootGapId},
             mastery_score_at_creation = ${decisionResult.target_mastery_score},
-            confidence_at_creation = ${decisionResult.root_gap ? (decisionResult.root_gap.confidence_score || 0.8) : 0.8},
+            confidence_at_creation = ${decisionResult.confidence_score},
+            evidence_count_at_creation = ${decisionResult.evidence_count},
             recommendation_type = ${decisionResult.decision},
             severity = ${decisionResult.severity},
-            reason_codes = ${sql.json(decisionResult.reason_codes)},
-            decision_snapshot = ${sql.json(decisionResult)},
+            reason_codes = ${db.json(decisionResult.reason_codes)},
+            decision_snapshot = ${db.json(decisionResult)},
             algorithm_version = ${decisionResult.algorithm_version},
             updated_at = now()
-        WHERE id = ${existing.id}
+        WHERE id = ${existing.id} AND school_id = ${numericSchoolId} AND status = 'IDENTIFIED'
         RETURNING *
       `;
 
-      await this.logAudit({
+      if (!updated) throw Object.assign(new Error('Recommendation changed. Refresh and retry.'), { statusCode: 409, code: 'STALE_RECOMMENDATION' });
+      await this.logAudit({ tx: db,
         schoolId: numericSchoolId,
         recommendationId: existing.id,
         studentId,
@@ -111,8 +119,12 @@ class RemediationRecommendationService {
       };
     }
 
+    if (decisionResult.decision === REMEDIATION_RULES.decisions.CONTINUE_PROGRESSION) {
+      return { recommendation: null, decision: decisionResult, action: 'NO_INTERVENTION' };
+    }
+
     // 3. Insert new recommendation
-    const [inserted] = await sql`
+    const [inserted] = await db`
       INSERT INTO public.remediation_recommendations (
         school_id, student_id, target_competency_id, root_gap_competency_id,
         mastery_score_at_creation, confidence_at_creation, evidence_count_at_creation,
@@ -120,15 +132,15 @@ class RemediationRecommendationService {
         algorithm_version, status, created_at, updated_at
       ) VALUES (
         ${numericSchoolId}, ${studentId}, ${targetCompetencyId}, ${rootGapId},
-        ${decisionResult.target_mastery_score}, 0.800, 5,
-        ${decisionResult.decision}, ${decisionResult.severity}, ${sql.json(decisionResult.reason_codes)},
-        ${sql.json(decisionResult)}, ${decisionResult.algorithm_version}, 'IDENTIFIED',
+        ${decisionResult.target_mastery_score}, ${decisionResult.confidence_score}, ${decisionResult.evidence_count},
+        ${decisionResult.decision}, ${decisionResult.severity}, ${db.json(decisionResult.reason_codes)},
+        ${db.json(decisionResult)}, ${decisionResult.algorithm_version}, 'IDENTIFIED',
         now(), now()
       )
       RETURNING *
     `;
 
-    await this.logAudit({
+    await this.logAudit({ tx: db,
       schoolId: numericSchoolId,
       recommendationId: inserted.id,
       studentId,

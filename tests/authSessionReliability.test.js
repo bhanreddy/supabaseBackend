@@ -10,7 +10,8 @@ const signOutCalls = [];
 const refreshCalls = [];
 let refreshError = null;
 let authClientCount = 0;
-const sql = async () => [{
+let activeSession = true;
+const sql = async ([statement]) => statement.includes('FROM auth.sessions') && !activeSession ? [] : [{
   id: 'user-1', school_id: 12, person_id: 'person-1', account_status: 'active',
   roles, permissions: [], unrestricted_access: true,
   last_login_at: '2020-01-01T00:00:00Z',
@@ -44,10 +45,6 @@ mock.module('../db.js', {
 });
 mock.module('../config/env.js', { defaultExport: { nodeEnv: 'test' } });
 mock.module('../utils/retry.js', { namedExports: { isTransientError, withRetry: async (fn) => fn() } });
-mock.module('../services/staffDeviceService.js', { namedExports: {
-  enforceStaffDeviceProof: async () => true,
-  checkDeviceOwnershipConflict: async () => null,
-} });
 mock.module('../services/accessContextService.js', { namedExports: {
   refreshUserAccessContexts: async () => {}, buildContextsPayload: async () => ({}),
   registerDeviceSession: async () => ({}), switchActiveContext: async () => ({}),
@@ -64,10 +61,10 @@ let tokenSequence = 0;
 function token(exp = Math.floor(Date.now() / 1000) + 3600) {
   return `header.${Buffer.from(JSON.stringify({ exp, nonce: ++tokenSequence })).toString('base64url')}.signature`;
 }
-async function identify(accessToken, refreshToken) {
+async function identify(accessToken, refreshToken, originalUrl = '/api/v1/staff/me/profile') {
   const req = {
     headers: { authorization: `Bearer ${accessToken}`, ...(refreshToken ? { 'authorization-refresh': refreshToken } : {}) },
-    originalUrl: '/api/v1/staff/me/profile',
+    originalUrl,
   };
   const result = { next: false, status: 200, headers: {} };
   const res = {
@@ -187,5 +184,21 @@ test('refresh endpoint distinguishes temporary service failure from rejected tok
       body: JSON.stringify({ refresh_token: 'refresh' }),
     });
     assert.equal(response.status, expected);
+  }
+});
+
+test('SmartQR rejects revoked Supabase sessions, legacy JWTs and cached identity during an outage', async () => {
+  const endpoint = '/api/v1/media/smartqr/challenges';
+  const payload = { exp: Math.floor(Date.now() / 1000) + 300, session_id: '11111111-1111-4111-8111-111111111111' };
+  const jwt = 'header.' + Buffer.from(JSON.stringify(payload)).toString('base64url') + '.signature';
+  assert.equal((await identify(jwt, null, endpoint)).user.id, 'user-1');
+  assert.equal((await identify(token(), null, endpoint)).status, 401);
+  activeSession = false;
+  try {
+    assert.equal((await identify(jwt, null, endpoint)).status, 401);
+    authError = { status: 503 };
+    assert.equal((await identify(jwt, null, endpoint)).status, 503);
+  } finally {
+    activeSession = true;
   }
 });

@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import sql from '../db.js';
 import { canonicalJsonStringify } from '../utils/canonicalPayload.js';
 import { getCampusPolicy, evaluateLocationPolicy, getSchoolLocalDate, getAttendanceDate, evaluateAttendanceWindow } from './campusPolicyService.js';
-import { verifyEcdsaSignature } from './staffDeviceService.js';
+import { checkDeviceOwnershipConflict, verifyEcdsaSignature } from './staffDeviceService.js';
 
 const ADMIN_ATTENDANCE_STATUSES = new Set(['present', 'absent', 'late', 'half_day']);
 
@@ -882,7 +882,7 @@ export async function reopenStaffAttendance({
  * Authoritative response contract for staff attendance status.
  * Consumed by both the Staff Dashboard Quick Action Card and the Staff Attendance Page.
  */
-export async function getAuthoritativeTodayAttendance(schoolId, staffId, canonicalPersonId, devicePublicKey = null) {
+export async function getAuthoritativeTodayAttendance(schoolId, staffId, canonicalPersonId, devicePublicKey = null, installationId = null) {
   const policy = await getCampusPolicy(schoolId);
   const attendanceDate = getAttendanceDate(policy);
 
@@ -899,6 +899,10 @@ export async function getAuthoritativeTodayAttendance(schoolId, staffId, canonic
     LIMIT 1
   `;
   const device = currentDevice?.status === 'approved' ? currentDevice : null;
+  // Shared phones can show this person's own records. Only expose the reason
+  // enrollment is unavailable, never the other person's registration details.
+  const ownedByAnotherStaff = !device && currentDevice?.status !== 'pending' &&
+    (await checkDeviceOwnershipConflict(devicePublicKey, canonicalPersonId, installationId)).conflict;
 
   // 3. Get today's daily summary
   const [summary] = await sql`
@@ -956,6 +960,7 @@ export async function getAuthoritativeTodayAttendance(schoolId, staffId, canonic
     attendance_windows: { check_in_start: policy.check_in_start_time, check_in_end: policy.check_in_end_time,
       check_out_start: policy.check_out_start_time, check_out_end: policy.check_out_end_time },
     blocking_reasons: [!policy.id && 'CAMPUS_NOT_CONFIGURED', !isApproved && 'DEVICE_NOT_APPROVED',
+      ownedByAnotherStaff && 'DEVICE_OWNED_BY_ANOTHER_STAFF',
       isFinalized && 'ATTENDANCE_FINALIZED', !(hasCheckedIn ? checkOutWindow : checkInWindow).ok &&
       (hasCheckedIn ? checkOutWindow : checkInWindow).code].filter(Boolean),
     can_check_in: canCheckIn,

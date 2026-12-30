@@ -1,3 +1,4 @@
+import { schoolPrimaryColor } from '../utils/campus.js';
 import express from 'express';
 import sql from '../db.js';
 import { requireAuth, requirePermission } from '../middleware/auth.js';
@@ -19,7 +20,7 @@ router.get(
     }
 
     const [schoolRow] = await sql`
-      SELECT name, logo_url
+      SELECT name, logo_url, to_jsonb(schools)->>'primary_color' AS primary_color
       FROM schools
       WHERE id = ${schoolId}
         AND is_active = true
@@ -55,6 +56,7 @@ router.get(
     };
 
     const profile = {
+      primary_color: schoolPrimaryColor(schoolRow?.primary_color),
       name: pick(settings.school_name, schoolRow?.name),
       address: pick(settings.school_address),
       phone: pick(settings.school_phone),

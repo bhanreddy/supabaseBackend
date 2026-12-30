@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "skills": [
+    {"code":"NX-M3-PV","title":"Place value","prerequisites":[]},
+    {"code":"NX-M3-REGROUP","title":"Two-digit regrouping","prerequisites":["NX-M3-PV"]}
+  ],
+  "activities": [
+    {
+      "id":"a0000000-0000-4000-8000-000000000042","revision":1,
+      "interactive":{"version":1,"type":"subtract-tens-ones","minuend":52,"subtrahend":28},
+      "title":"Exchange a ten","instructions":"Use tens and ones to model 52 − 28. Explain the exchange.",
+      "skillCodes":["NX-M3-REGROUP"]
+    },
+    {
+      "id":"a0000000-0000-4000-8000-000000000043","revision":1,
+      "interactive":{"version":1,"type":"subtract-tens-ones","minuend":63,"subtrahend":37},
+      "title":"Solve a fresh problem","instructions":"Work out 63 − 37 independently. Show each step.",
+      "skillCodes":["NX-M3-REGROUP"]
+    }
+  ],
+  "pages": [
+    {
+      "pageId":"maths-42","displayNumber":"42","code":"NX3M42",
+      "lessonId":"b0000000-0000-4000-8000-000000000042","lessonTitle":"Subtraction with regrouping",
+      "activities":[{"activityId":"a0000000-0000-4000-8000-000000000042","blockId":"block-1"}]
+    },
+    {
+      "pageId":"maths-43","displayNumber":"43","code":"NX3M43",
+      "lessonId":"b0000000-0000-4000-8000-000000000043","lessonTitle":"Independent subtraction practice",
+      "activities":[{"activityId":"a0000000-0000-4000-8000-000000000043","blockId":"block-2"}]
+    }
+  ]
+}

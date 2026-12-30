@@ -30,7 +30,11 @@ test('library API with real PostgreSQL', { skip: !url }, async (t) => {
     CREATE TABLE student_enrollments (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), school_id integer, student_id uuid, class_section_id uuid, status text, deleted_at timestamptz);
     CREATE TABLE timetable_slots (class_section_id uuid, teacher_id uuid, deleted_at timestamptz);
     CREATE TABLE class_subjects (class_section_id uuid, teacher_id uuid, school_id integer, deleted_at timestamptz);
-    CREATE TABLE complaints (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), school_id integer, title text, title_te text, description text, description_te text, category text, priority text, raised_by uuid, raised_for_student_id uuid);
+    CREATE TABLE internal_users (id uuid PRIMARY KEY DEFAULT gen_random_uuid());
+    CREATE TABLE complaints (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), school_id integer, title text, title_te text,
+      description text, description_te text, category text, priority text, raised_by uuid, raised_for_student_id uuid,
+      ticket_no text, status text DEFAULT 'open', resolution text, resolution_te text, assigned_to uuid, resolved_by uuid,
+      created_at timestamptz DEFAULT now(), updated_at timestamptz DEFAULT now(), resolved_at timestamptz, deleted_at timestamptz);
     INSERT INTO schools(id,name) VALUES (1,'One'),(2,'Two');
     INSERT INTO roles(school_id,code,name) SELECT s.id,v,v FROM schools s CROSS JOIN unnest(ARRAY['admin','principal','staff']) v;
     CREATE FUNCTION test_seed_default_roles() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
@@ -65,7 +69,7 @@ test('library API with real PostgreSQL', { skip: !url }, async (t) => {
   app.use((req, res, next) => {
     const role = req.headers['x-test-role'] || 'librarian';
     req.user = role === 'anonymous' ? null : { id: operator.id, internal_id: operator.id, person_id: p1.id, schoolId: 1,
-      roles: [role], permissions: role === 'librarian' ? ['library.view','library.manage','complaints.view','complaints.create'] : role === 'staff' ? ['complaints.view','complaints.create'] : [] };
+      roles: [role], permissions: role === 'librarian' ? ['library.view','library.manage','complaints.view','complaints.create'] : ['admin','staff'].includes(role) ? ['complaints.view','complaints.create'] : [] };
     next();
   });
   app.use(requireSchoolId);
@@ -154,6 +158,33 @@ test('library API with real PostgreSQL', { skip: !url }, async (t) => {
     assert.ok(report.activity.some((v) => v.action === 'fine.payment'));
     assert.equal((await call(`/library/books/${book.id}/copies`)).data.find((v) => v.id === copy.id).status, 'damaged');
   });
+  await t.test('a school admin reads its console-created complaint with no cross-school identity details', async () => {
+    const [consoleAuthor] = await db`INSERT INTO internal_users DEFAULT VALUES RETURNING id`;
+    const [foreign] = await db`INSERT INTO users (school_id,person_id) VALUES (2,${pOther.id}) RETURNING id`;
+    const [own] = await db`INSERT INTO complaints(school_id,title,raised_by,assigned_to)
+      VALUES (1,'From the console',${consoleAuthor.id},${foreign.id}) RETURNING id`;
+    const [other] = await db`INSERT INTO complaints(school_id,title,raised_by)
+      VALUES (2,'Other school ticket',${consoleAuthor.id}) RETURNING id`;
+    const [deleted] = await db`INSERT INTO complaints(school_id,title,raised_by,deleted_at)
+      VALUES (1,'Hidden ticket',${consoleAuthor.id},now()) RETURNING id`;
+    const listed = await call('/complaints?school_id=2', 'GET', null, 'admin');
+    assert.equal(listed.status, 200);
+    assert.deepEqual(listed.data.map(({id})=>id), [own.id]);
+    const detail = await call('/complaints/' + own.id, 'GET', null, 'admin');
+    assert.equal(detail.status, 200);
+    assert.equal(detail.data.raised_by_name, 'NexSyrus Support');
+    assert.equal(detail.data.assigned_to, null);
+    assert.equal(detail.data.assigned_to_name, null);
+    assert.equal((await call('/complaints/' + other.id, 'GET', null, 'admin')).status, 404);
+    assert.equal((await call('/complaints/' + deleted.id, 'GET', null, 'admin')).status, 404);
+    assert.equal((await call('/complaints/' + own.id, 'PUT', { assigned_to: foreign.id }, 'admin')).status, 400);
+
+    await db`DROP TABLE internal_users`;
+    const standalone = await call('/complaints/' + own.id, 'GET', null, 'admin');
+    assert.equal(standalone.status, 200);
+    assert.equal(standalone.data.raised_by_name, null);
+  });
+
   await t.test('librarian complaints cover any active class while teachers remain assignment-bound', async () => {
     const body = { title: 'Book damage', description: 'Library book was damaged', raised_for_student_id: student.id };
     assert.equal((await call('/complaints', 'POST', body)).status, 201);

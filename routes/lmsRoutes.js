@@ -8,7 +8,8 @@ import {
   extractYoutubeVideoId,
   fetchYoutubeDurationSeconds,
 } from '../utils/youtubeDuration.js';
-import { isStudentPortalRequest, resolveStudentClassId } from '../utils/studentPortal.js';
+import { completeLesson } from '../services/media/legacyVideo.js';
+import { isStudentPortalRequest, resolveStudentId, resolveStudentClassId } from '../utils/studentPortal.js';
 
 const LMS_YT_DURATION_BACKFILL_MAX = 25;
 
@@ -49,7 +50,7 @@ router.get('/all-materials', requirePermission('lms.view'), asyncHandler(async (
     LEFT JOIN classes cl ON c.class_id = cl.id
     LEFT JOIN staff st ON c.instructor_id = st.id
     LEFT JOIN persons instructor ON st.person_id = instructor.id
-    WHERE m.is_published = true
+    WHERE (to_jsonb(m)->>'access_policy') IS NULL AND m.is_published = true
       AND c.is_published = true
       AND c.school_id = ${schoolId}
       ${studentClassId ? sql`AND c.class_id = ${studentClassId}` : sql``}
@@ -93,11 +94,18 @@ router.post('/material/:id/view', requirePermission('lms.view'), asyncHandler(as
     studentClassId = await resolveStudentClassId(req);
   }
 
+  if (isStudentPortalRequest(req) && req.body?.videoId) {
+    const learnerId = await resolveStudentId(req);
+    const row = await completeLesson(sql, { id, schoolId, classId: studentClassId, learnerId, videoId: req.body.videoId });
+    if (!row) return res.status(409).json({ error: 'Reopen the current lesson.' });
+    return sendSuccess(res, req.schoolId, row);
+  }
+
   const [row] = await sql`
     UPDATE lms_materials m
     SET view_count = COALESCE(m.view_count, 0) + 1
     FROM lms_courses c
-    WHERE m.id = ${id}
+    WHERE (to_jsonb(m)->>'access_policy') IS NULL AND m.id = ${id}
       AND m.course_id = c.id
       AND m.is_published = true
       AND c.is_published = true
@@ -177,8 +185,8 @@ router.get('/courses/:id', requirePermission('lms.view'), asyncHandler(async (re
 
   const materials = await sql`
     SELECT id, title, description, material_type, content_url, file_size, duration, sort_order, is_published
-    FROM lms_materials
-    WHERE course_id = ${id}
+    FROM lms_materials m
+    WHERE (to_jsonb(m)->>'access_policy') IS NULL AND course_id = ${id}
     ORDER BY sort_order
   `;
 
@@ -416,7 +424,7 @@ router.put('/materials/:id', requirePermission('lms.create'), asyncHandler(async
     SELECT m.content_url AS existing_url, m.material_type, c.instructor_id
     FROM lms_materials m
     JOIN lms_courses c ON m.course_id = c.id
-    WHERE m.id = ${id}
+    WHERE (to_jsonb(m)->>'access_policy') IS NULL AND m.id = ${id}
       AND c.school_id = ${schoolId}
   `;
 
@@ -471,7 +479,7 @@ router.put('/materials/:id', requirePermission('lms.create'), asyncHandler(async
         SELECT c.class_id, c.title as course_title
         FROM lms_materials m
         JOIN lms_courses c ON m.course_id = c.id
-        WHERE m.id = ${id}
+        WHERE (to_jsonb(m)->>'access_policy') IS NULL AND m.id = ${id}
       `;
       const targetClassId = courseInfo?.class_id;
       if (!targetClassId) return;
@@ -525,7 +533,7 @@ router.delete('/materials/:id', requirePermission('lms.create'), asyncHandler(as
     SELECT c.instructor_id
     FROM lms_materials m
     JOIN lms_courses c ON m.course_id = c.id
-    WHERE m.id = ${id}
+    WHERE (to_jsonb(m)->>'access_policy') IS NULL AND m.id = ${id}
       AND c.school_id = ${schoolId}
   `;
 

@@ -494,6 +494,64 @@ async function manualFixture(schoolId = 12) {
   return { staffId: staff.id, personId: person.id, userId: user.id };
 }
 
+test('a shared phone allows personal status but reserves enrollment and punches for its attendance owner', async () => {
+  const owner = await register();
+  const other = await manualFixture();
+  const headers = {
+    'x-test-user': other.userId, 'x-test-person': other.personId,
+    'x-device-id': owner.installationId, 'Content-Type': 'application/json',
+  };
+  const status = async () => {
+    const response = await fetch(`${baseUrl}/status/today`, { headers });
+    assert.equal(response.status, 200);
+    return (await response.json()).data;
+  };
+  const enroll = async (session, installationId) => {
+    const nonce = crypto.randomUUID();
+    return fetch(`${baseUrl}/device/register`, {
+      method: 'POST', headers: { ...headers, 'x-device-id': installationId },
+      body: JSON.stringify({
+        device_session_public_key: session.publicKey, attendance_public_key: keys().publicKey,
+        proof_nonce: nonce, proof_signature: sign(session.privateKey, nonce),
+      }),
+    });
+  };
+
+  for (const state of ['pending', 'approved']) {
+    if (state === 'approved') await deviceService.approveDeviceRegistration(owner.registration.id, adminId, 12);
+    const otherStatus = await status();
+    assert.ok(otherStatus.blocking_reasons.includes('DEVICE_OWNED_BY_ANOTHER_STAFF'));
+    assert.equal(otherStatus.device_registration_id, null);
+    assert.equal(otherStatus.device_model, null);
+    assert.equal(otherStatus.can_check_in, false);
+    assert.equal(otherStatus.can_check_out, false);
+
+    // Enrollment generates fresh keys. Either a matching install or session key is sufficient.
+    for (const response of [await enroll(keys(), owner.installationId), await enroll(owner.session, crypto.randomUUID())]) {
+      assert.equal(response.status, 409);
+      assert.equal((await response.json()).code, 'DEVICE_OWNED_BY_ANOTHER_STAFF');
+    }
+    for (const path of ['/challenge', '/verify']) {
+      const response = await fetch(`${baseUrl}${path}`, {
+        method: 'POST', headers: { ...headers, ...proofHeaders(owner, 'POST', `/attendance/v2${path}`) },
+        body: JSON.stringify({ action: 'check_in' }),
+      });
+      assert.equal(response.status, 403);
+      assert.equal((await response.json()).code, 'DEVICE_OWNED_BY_ANOTHER_STAFF');
+    }
+    const original = await service.getAuthoritativeTodayAttendance(12, staffId, personId, owner.session.publicKey, owner.installationId);
+    assert.equal(original.device_registration_id, owner.registration.id);
+    assert.equal(original.device_registration_status, state);
+    assert.ok(!original.blocking_reasons.includes('DEVICE_OWNED_BY_ANOTHER_STAFF'));
+  }
+
+  await deviceService.revokeDeviceRegistration(owner.registration.id, adminId, 12, 'Release shared test phone');
+  assert.ok(!(await status()).blocking_reasons.includes('DEVICE_OWNED_BY_ANOTHER_STAFF'));
+  const released = await enroll(keys(), owner.installationId);
+  assert.equal(released.status, 201);
+  assert.equal((await released.json()).data.status, 'pending');
+});
+
 function saveManual(target, date, status, headers = {}, idempotencyKey = crypto.randomUUID()) {
   return fetch(baseUrl.replace('/attendance/v2', '/attendance/staff'), {
     method: 'POST', headers: { 'Content-Type': 'application/json', ...headers },
