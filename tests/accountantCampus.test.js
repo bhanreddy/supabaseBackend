@@ -70,11 +70,23 @@ test('the campus, recovery roster and due slips all honour the selected class', 
   mock.module('../middleware/auth.js', { namedExports: { requireAuth: pass, requireAnyPermission: () => pass } });
   const { default: routes } = await import('../routes/feeDueSlipsRoutes.js');
   const app = express();
-  app.use(express.json(), routes);
+  app.use('/api/v1/fee-due-slips', express.json(), routes);
   const server = app.listen(0, '127.0.0.1');
   t.after(() => server.close());
   await new Promise(resolve => server.once('listening', resolve));
-  const preview = classId => fetch(`http://127.0.0.1:${server.address().port}/preview`, {
+  const baseUrl = `http://127.0.0.1:${server.address().port}/api/v1/fee-due-slips`;
+
+  for (const [index, classId] of classIds.entries()) {
+    const query = new URLSearchParams({ class_id: classId, fee_status: 'Pending', page: '1', limit: '50' });
+    const response = await fetch(`${baseUrl}/students?${query}`);
+    assert.equal(response.status, 200);
+    const { data } = await response.json();
+    assert.deepEqual(data.students.map(student => student.student_id), [studentIds[index]]);
+    assert.equal(data.summary.total_students, 1);
+    assert.equal(data.summary.total_due, 100 * (index + 1));
+  }
+
+  const preview = classId => fetch(`${baseUrl}/preview`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ class_id: classId, student_ids: studentIds, use_sample_data: false }),
