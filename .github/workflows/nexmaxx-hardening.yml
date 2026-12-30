@@ -14,19 +14,33 @@ jobs:
     timeout-minutes: 15
     env:
       NODE_ENV: test
+    defaults:
+      run:
+        working-directory: SchoolIMS/SchoolIMS-Backend
     steps:
       - uses: actions/checkout@v4
+        with:
+          path: SchoolIMS/SchoolIMS-Backend
+      - name: Check out the SuperAdmin source used by the curriculum boundary test
+        uses: actions/checkout@v4
+        with:
+          repository: bhanreddy/SuperAdminBackend
+          path: NexsyrusSuperAdmin/SuperAdminBackend
+          sparse-checkout: src/services/curriculumMasterService.js
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: npm
+          cache-dependency-path: SchoolIMS/SchoolIMS-Backend/package-lock.json
       - run: npm ci
       - run: npm run test:nexmaxx
       - run: npm audit --audit-level=high
       - name: Syntax and ordered migration registry
         run: node scripts/nexmaxx/verifyRepository.js
       - name: Install backup worker from lockfile
-        working-directory: jobs/backup
+        working-directory: SchoolIMS/SchoolIMS-Backend/jobs/backup
         run: npm ci --ignore-scripts
       - name: Backup worker syntax
         run: node --check jobs/backup/src/index.js

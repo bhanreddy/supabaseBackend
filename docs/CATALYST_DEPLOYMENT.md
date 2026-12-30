@@ -4,7 +4,7 @@ The `simsapi` service deploys the complete Express API to the `Simsbackend`
 Catalyst project (`85891000000013050`) in the India region. The regular Catalyst
 CLI deployment targets the Development environment.
 
-Deployed endpoint: https://simsapi-50046891665.development.catalystappsail.in
+Deployed endpoint: https://simsapi.development.catalystappsail.in
 
 On October 14, 2026, the deployed ping, liveness and readiness checks returned
 HTTP 200. Readiness confirmed database connectivity and scheduled job readiness.
