@@ -21,21 +21,25 @@ export const transportCollectionActiveFilter = sql`AND ${sql.unsafe(transportCol
  * Includes negative reversals so an approved deletion restores the due.
  */
 export async function getTransportPaidTotal(studentId, academicYear, schoolId, db = sql) {
-  const [row] = await db`
+  const [row] = await transportPaidTotalQuery(db, studentId, academicYear, schoolId);
+  return Number(row?.paid_total || 0);
+}
+
+function transportPaidTotalQuery(db, studentId, academicYear, schoolId) {
+  return db`
     SELECT COALESCE(SUM(amount), 0)::numeric AS paid_total
     FROM transport_fee_payments
     WHERE student_id = ${studentId}
       AND school_id = ${schoolId}
       AND academic_year = ${academicYear}
   `;
-  return Number(row?.paid_total || 0);
 }
 
 /**
- * Derived transport due for one student (fee from assigned stop, never stored per student).
+ * Derived transport due for one student. Also usable as a lateral subquery for lists.
  */
-export async function getStudentTransportDue(studentId, academicYear, schoolId, db = sql) {
-  const [row] = await db`
+export function studentTransportDueQuery(db, studentId, academicYear, schoolId) {
+  return db`
     SELECT
       st.id AS assignment_id,
       st.route_id,
@@ -43,7 +47,12 @@ export async function getStudentTransportDue(studentId, academicYear, schoolId, 
       tr.name AS route_name,
       ts.name AS stop_name,
       tf.id AS transport_fee_id,
-      tf.fee_amount,
+      tf.fee_amount AS base_fee_amount,
+      billing.fee_amount,
+      pay.paid_total AS paid_amount,
+      CASE WHEN billing.fee_amount IS NOT NULL
+        THEN GREATEST(billing.fee_amount - pay.paid_total, 0)
+      END AS balance_due,
       tf.billing_cycle,
       COALESCE(adj.net_amount, 0)::numeric AS adjustment_total,
       COALESCE(adj.added_amount, 0)::numeric AS added_amount,
@@ -52,7 +61,7 @@ export async function getStudentTransportDue(studentId, academicYear, schoolId, 
       ay.code AS academic_year,
       ay.end_date AS due_date
     FROM student_transport st
-    JOIN academic_years ay ON st.academic_year_id = ay.id
+    JOIN academic_years ay ON st.academic_year_id = ay.id AND ay.school_id = ${schoolId}
     JOIN transport_routes tr ON st.route_id = tr.id AND tr.school_id = ${schoolId}
     LEFT JOIN transport_stops ts ON st.stop_id = ts.id AND ts.deleted_at IS NULL
     LEFT JOIN transport_fee tf
@@ -72,33 +81,36 @@ export async function getStudentTransportDue(studentId, academicYear, schoolId, 
         AND fa.student_id = ${studentId}
         AND fa.transport_fee_id = tf.id
     ) adj ON TRUE
+    CROSS JOIN LATERAL (
+      SELECT CASE WHEN tf.id IS NOT NULL
+        THEN GREATEST(tf.fee_amount + COALESCE(adj.net_amount, 0), 0)
+      END AS fee_amount
+    ) billing
+    CROSS JOIN LATERAL (${transportPaidTotalQuery(db, studentId, academicYear, schoolId)}) pay
     WHERE st.student_id = ${studentId}
       AND st.school_id = ${schoolId}
       AND st.is_active = TRUE
       AND ay.code = ${academicYear}
     LIMIT 1
   `;
+}
+
+export async function getStudentTransportDue(studentId, academicYear, schoolId, db = sql) {
+  const [row] = await studentTransportDueQuery(db, studentId, academicYear, schoolId);
 
   if (!row) return null;
 
-  const paidAmount = await getTransportPaidTotal(studentId, academicYear, schoolId, db);
-  const baseFeeAmount = row.transport_fee_id ? Number(row.fee_amount) : null;
-  const adjustmentTotal = Number(row.adjustment_total || 0);
-  const addedAmount = Number(row.added_amount || 0);
-  const waivedAmount = Number(row.waived_amount || 0);
-  const feeAmount = baseFeeAmount != null ? Math.max(baseFeeAmount + adjustmentTotal, 0) : null;
   const feeNotSet = !row.transport_fee_id || row.stop_id == null;
-  const balanceDue = feeAmount != null ? Math.max(feeAmount - paidAmount, 0) : null;
 
   return {
     ...row,
-    base_fee_amount: baseFeeAmount,
-    fee_amount: feeAmount,
-    adjustment_total: adjustmentTotal,
-    added_amount: addedAmount,
-    waived_amount: waivedAmount,
-    paid_amount: paidAmount,
-    balance_due: balanceDue,
+    base_fee_amount: feeNotSet ? null : Number(row.base_fee_amount),
+    fee_amount: feeNotSet ? null : Number(row.fee_amount),
+    adjustment_total: Number(row.adjustment_total || 0),
+    added_amount: Number(row.added_amount || 0),
+    waived_amount: Number(row.waived_amount || 0),
+    paid_amount: Number(row.paid_amount || 0),
+    balance_due: feeNotSet ? null : Number(row.balance_due),
     fee_not_set: feeNotSet,
     fee_type: 'transport',
   };

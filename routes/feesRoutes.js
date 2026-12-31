@@ -10,7 +10,12 @@ import { asyncHandler } from '../utils/asyncHandler.js';
 import { sendNotificationToUsers } from '../services/notificationService.js';
 import { translateFields } from '../services/geminiTranslator.js';
 import { ACCOUNTS_STAT_KEYS, resolveAccountsDashboardConfig } from '../utils/constants.js';
-import { getStudentTransportDue, resolveAcademicYearCode, transportCollectionActiveFilter } from '../services/transportFeeService.js';
+import {
+  getStudentTransportDue,
+  resolveAcademicYearCode,
+  studentTransportDueQuery,
+  transportCollectionActiveFilter,
+} from '../services/transportFeeService.js';
 import {
   resolveStudentIdForSelfService,
 } from '../utils/studentPortal.js';
@@ -1311,12 +1316,15 @@ router.get('/summaries', requirePermission('fees.view'), asyncHandler(async (req
           ${activeStructureFilter(feeMode, null)}
       )`;
 
-  // Single pass: the per-student aggregation is computed once in a CTE, status
-  // counts come from that same CTE (total is just the count matching the status
-  // filter), and the father-name LATERAL runs only for the returned page rows.
-  // counts always yields one row, so an empty page still returns the counts.
+  const transportYear = academic_year_id
+    ? (await sql`SELECT code FROM academic_years WHERE id = ${academic_year_id} AND school_id = ${req.schoolId}`)[0]?.code
+    : await resolveAcademicYearCode(req.schoolId);
+  const transportQuery = studentTransportDueQuery(sql, sql`tuition.student_id`, transportYear ?? null, req.schoolId);
+
+  // Status counts and pagination use the same combined balances. Parent details
+  // are fetched only for page rows, and an empty page still returns the counts.
   const rows = await sql`
-    WITH summaries AS (
+    WITH tuition AS (
       SELECT
         s.id as student_id,
         s.admission_no,
@@ -1326,12 +1334,7 @@ router.get('/summaries', requirePermission('fees.view'), asyncHandler(async (req
         g.name as student_gender,
         COALESCE(SUM(sf.amount_due), 0) as total_amount,
         COALESCE(SUM(sf.amount_paid), 0) as paid_amount,
-        COALESCE(SUM(sf.amount_due - sf.amount_paid - sf.discount), 0) as due_amount,
-        CASE
-          WHEN SUM(sf.amount_due - sf.amount_paid - sf.discount) <= 0 THEN 'Paid'
-          WHEN SUM(sf.amount_paid) > 0 THEN 'Partial'
-          ELSE 'Pending'
-        END as status
+        SUM(sf.amount_due - sf.amount_paid - sf.discount) as due_amount
       FROM students s
       JOIN persons p ON s.person_id = p.id
       LEFT JOIN genders g ON p.gender_id = g.id
@@ -1347,6 +1350,26 @@ router.get('/summaries', requirePermission('fees.view'), asyncHandler(async (req
       ${searchFilter}
       ${extraFilters}
       GROUP BY s.id, s.admission_no, p.display_name, p.photo_url, c.name, g.name
+    ),
+    balances AS (
+      SELECT
+        tuition.student_id, tuition.admission_no, tuition.student_name,
+        tuition.photo_url, tuition.class_name, tuition.student_gender,
+        tuition.total_amount + COALESCE(transport.fee_amount, 0) as total_amount,
+        tuition.paid_amount + COALESCE(transport.paid_amount, 0) as paid_amount,
+        COALESCE(tuition.due_amount, 0) + COALESCE(transport.balance_due, 0) as due_amount,
+        tuition.due_amount IS NOT NULL OR transport.fee_amount IS NOT NULL as has_fees
+      FROM tuition
+      LEFT JOIN LATERAL (${transportQuery}) transport ON transport.fee_amount IS NOT NULL
+    ),
+    summaries AS (
+      SELECT *,
+        CASE
+          WHEN has_fees AND due_amount <= 0 THEN 'Paid'
+          WHEN paid_amount > 0 THEN 'Partial'
+          ELSE 'Pending'
+        END as status
+      FROM balances
     ),
     counts AS (
       SELECT

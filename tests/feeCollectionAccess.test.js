@@ -45,7 +45,7 @@ for (const [path, names] of [
   ['arrearsCollectionService', ['getArrearsTransactions', 'getArrearsCollectionSummary', 'getArrearsReceiptItems']],
   ['notificationService', ['sendNotificationToUsers']],
   ['geminiTranslator', ['translateFields']],
-  ['transportFeeService', ['getStudentTransportDue', 'resolveAcademicYearCode', 'transportCollectionActiveFilter']],
+  ['transportFeeService', ['getStudentTransportDue', 'resolveAcademicYearCode', 'studentTransportDueQuery', 'transportCollectionActiveFilter']],
   ['feeModeService', ['getSchoolFeeMode', 'getMissingSectionFeeWarnings', 'activeStructureFilter', 'setSchoolFeeMode']],
   ['feePaymentService', ['executeTermFeePayment', 'executeCombinedTermFeePayment', 'getStudentFeeBalance', 'canBypassUnderpaymentApproval', 'isPartialFeePaymentEnabled', 'isPartialFeeDirectCollectEnabled']],
   ['approvalService', ['createApprovalRequest']],

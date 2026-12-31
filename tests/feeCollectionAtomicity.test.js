@@ -29,7 +29,16 @@ before(async () => {
     ALTER TABLE fee_types ADD COLUMN name_te text;
     ALTER TABLE receipts ADD COLUMN fee_type text DEFAULT 'tuition',
       ADD COLUMN defaulter_payment_id uuid, ADD COLUMN transport_payment_id uuid;
-    CREATE TABLE transport_fee_payments (id uuid PRIMARY KEY, school_id int, refund_of uuid, transaction_ref text);
+    CREATE TABLE transport_routes (id uuid PRIMARY KEY, school_id int, name text);
+    CREATE TABLE transport_stops (id uuid PRIMARY KEY, name text, deleted_at timestamptz);
+    CREATE TABLE student_transport (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), school_id int,
+      student_id uuid, academic_year_id uuid, route_id uuid, stop_id uuid, is_active boolean DEFAULT TRUE);
+    CREATE TABLE transport_fee (id uuid PRIMARY KEY, school_id int, route_id uuid, stop_id uuid,
+      academic_year text, fee_amount numeric, billing_cycle text, is_active boolean DEFAULT TRUE);
+    CREATE TABLE transport_fee_payments (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), school_id int,
+      refund_of uuid, transaction_ref text, student_id uuid, academic_year text, amount numeric);
+    CREATE TABLE fee_adjustments (student_fee_id uuid, transport_fee_id uuid, student_id uuid,
+      school_id int, adjustment_type text, amount numeric);
     CREATE TABLE school_settings (school_id int, key text, value text);
     ALTER TABLE audit_logs ADD COLUMN ip_address inet, ADD COLUMN user_agent text, ADD COLUMN request_id text;
     CREATE UNIQUE INDEX idx_fee_txn_ref_unique ON fee_transactions(school_id, transaction_ref);
@@ -85,9 +94,6 @@ before(async () => {
   mock.module('../middleware/requireRole.js', { namedExports: { requireRole: () => pass } });
   mock.module('../services/notificationService.js', { namedExports: { sendNotificationToUsers: async () => {} } });
   mock.module('../services/automationEventService.js', { namedExports: { AUTOMATION_EVENTS: {}, emitSchoolEvent() {} } });
-  mock.module('../services/transportFeeService.js', { namedExports: {
-    getStudentTransportDue: async () => null, resolveAcademicYearCode: async () => null, transportCollectionActiveFilter: () => sql``,
-  } });
   mock.module('../services/geminiTranslator.js', { namedExports: { translateFields: async value => value } });
   mock.module('../services/calendarService.js', { namedExports: { CalendarService: {} } });
   mock.module('../routes/feeRecoveryRoutes.js', { defaultExport: express.Router() });
@@ -231,7 +237,7 @@ test('previous collections use the latest active receipt per amount and the scho
 test('collection warnings include arrears and transport but exclude other schools and voided transport', async () => {
   const payment = randomUUID();
   await sql`INSERT INTO schools (id, name, code) VALUES (43, 'Another school', 'OTHER')`;
-  await sql`INSERT INTO transport_fee_payments VALUES (${payment}, 42, null, 'bus')`;
+  await sql`INSERT INTO transport_fee_payments (id, school_id, transaction_ref) VALUES (${payment}, 42, 'bus')`;
   await sql`
     INSERT INTO receipts (school_id, student_id, receipt_no, total_amount, transport_payment_id, defaulter_payment_id)
     VALUES (42, ${studentId}, 'bus', 501, ${payment}, null),
@@ -242,8 +248,116 @@ test('collection warnings include arrears and transport but exclude other school
   const active = await receiptNos();
   assert.ok(active.includes('bus') && active.includes('arrears'));
   assert.ok(!active.includes('foreign'));
-  await sql`INSERT INTO transport_fee_payments VALUES (gen_random_uuid(), 42, ${payment}, 'VOID-bus')`;
+  await sql`INSERT INTO transport_fee_payments (school_id, refund_of, transaction_ref) VALUES (42, ${payment}, 'VOID-bus')`;
   assert.ok(!(await receiptNos()).includes('bus'));
+});
+
+test('student fee summaries include the ledger transport balance before filtering and pagination', async () => {
+  const route = randomUUID();
+  const stop = randomUUID();
+  const fare = randomUUID();
+  const [structure] = await sql`
+    SELECT fs.* FROM fee_structures fs
+    JOIN student_fees sf ON sf.fee_structure_id = fs.id WHERE sf.id = ${singleFeeId}
+  `;
+  const [priorYear] = await sql`
+    INSERT INTO academic_years (school_id, code, start_date, end_date)
+    VALUES (42, '2025-26', '2025-04-01', '2026-03-31') RETURNING id
+  `;
+  const [classSection] = await sql`
+    WITH section AS (INSERT INTO sections (school_id, name) VALUES (42, 'A') RETURNING id)
+    INSERT INTO class_sections (school_id, class_id, section_id, academic_year_id)
+    SELECT 42, ${structure.class_id}, id, ${structure.academic_year_id} FROM section RETURNING id
+  `;
+  const [withTuition, busOnly, schoolOnly] = await sql`
+    WITH people AS (
+      INSERT INTO persons (school_id, first_name, display_name, gender_id)
+      SELECT 42, name, name, 1 FROM (VALUES ('A - Tuition and bus'), ('B - Bus only'), ('C - School only')) AS entries(name)
+      RETURNING id, display_name
+    ), pupils AS (
+      INSERT INTO students (school_id, person_id, admission_no, admission_date, status_id)
+      SELECT 42, id, display_name, '2026-04-01', 1 FROM people RETURNING id, admission_no
+    ), enrolled AS (
+      INSERT INTO student_enrollments (school_id, student_id, academic_year_id, class_section_id, start_date)
+      SELECT 42, id, ${structure.academic_year_id}, ${classSection.id}, '2026-04-01' FROM pupils
+    )
+    SELECT id FROM pupils ORDER BY admission_no
+  `;
+  await sql`
+    INSERT INTO student_fees (school_id, student_id, fee_structure_id, amount_due, amount_paid, discount)
+    VALUES (42, ${withTuition.id}, ${structure.id}, 24000, 12000, 4000),
+           (42, ${schoolOnly.id}, ${structure.id}, 24000, 20000, 4000)
+  `;
+  await sql`INSERT INTO transport_routes VALUES (${route}, 42, 'Bus route')`;
+  await sql`INSERT INTO transport_stops (id, name) VALUES (${stop}, 'Bus stop')`;
+  await sql`
+    INSERT INTO transport_fee (id, school_id, route_id, stop_id, academic_year, fee_amount)
+    VALUES (${fare}, 42, ${route}, ${stop}, '2026-27', 2000),
+           (gen_random_uuid(), 42, ${route}, ${stop}, '2025-26', 3000)
+  `;
+  await sql`
+    INSERT INTO student_transport (school_id, student_id, academic_year_id, route_id, stop_id)
+    VALUES (42, ${withTuition.id}, ${structure.academic_year_id}, ${route}, ${stop}),
+           (42, ${busOnly.id}, ${structure.academic_year_id}, ${route}, ${stop}),
+           (42, ${schoolOnly.id}, ${priorYear.id}, ${route}, ${stop})
+  `;
+
+  async function get(path) {
+    const response = await fetch(`${origin}/fees/${path}`);
+    const payload = await response.json();
+    assert.equal(response.status, 200, JSON.stringify(payload));
+    return payload.data;
+  }
+
+  const list = await get('summaries');
+  const ledger = await get(`students/${withTuition.id}`);
+  assert.equal(Number(list.data[0].due_amount), 10000);
+  assert.equal(Number(list.data[0].due_amount), ledger.summary.total_balance);
+  assert.equal(Number(list.data[0].total_amount), 26000);
+  assert.equal(Number(list.data[0].paid_amount), 12000);
+  assert.deepEqual(list.meta.counts, { All: 3, Paid: 1, Partial: 1, Pending: 1 });
+  assert.equal(list.data[2].student_id, schoolOnly.id);
+  assert.equal(Number(list.data[2].due_amount), 0);
+  const pending = await get('summaries?status=Pending&limit=1');
+  assert.equal(pending.data[0].student_id, busOnly.id);
+  assert.equal(Number(pending.data[0].due_amount), 2000);
+  const prior = await get(`summaries?academic_year_id=${priorYear.id}&status=Pending`);
+  assert.equal(Number(prior.data.find(row => row.student_id === schoolOnly.id).due_amount), 3000);
+
+  await sql`UPDATE student_fees SET amount_paid = 20000 WHERE student_id = ${withTuition.id}`;
+  const partial = await get('summaries?status=Partial');
+  assert.equal(partial.meta.total, 1);
+  assert.equal(partial.data[0].student_id, withTuition.id);
+  assert.equal(Number(partial.data[0].due_amount), 2000);
+
+  await sql`
+    INSERT INTO fee_adjustments (transport_fee_id, student_id, school_id, adjustment_type, amount)
+    VALUES (${fare}, ${busOnly.id}, 42, 'add', 100), (${fare}, ${busOnly.id}, 42, 'waive', 600)
+  `;
+  const [payment] = await sql`
+    INSERT INTO transport_fee_payments (school_id, student_id, academic_year, amount)
+    VALUES (42, ${busOnly.id}, '2026-27', 1500) RETURNING id
+  `;
+  const paid = await get('summaries?status=Paid&limit=1');
+  assert.equal(paid.meta.total, 2);
+  assert.equal(paid.data[0].student_id, busOnly.id);
+  assert.equal(Number(paid.data[0].total_amount), 1500);
+  assert.equal(Number(paid.data[0].paid_amount), 1500);
+  assert.equal(Number(paid.data[0].due_amount), 0);
+  const { transport_due: busLedger } = await get(`students/${busOnly.id}`);
+  assert.equal(busLedger.base_fee_amount, 2000);
+  assert.equal(busLedger.added_amount, 100);
+  assert.equal(busLedger.waived_amount, 600);
+  assert.equal(busLedger.balance_due, 0);
+
+  await sql`
+    INSERT INTO transport_fee_payments (school_id, student_id, academic_year, amount, refund_of)
+    SELECT school_id, student_id, academic_year, -amount, id FROM transport_fee_payments WHERE id = ${payment.id}
+  `;
+  const reversed = await get('summaries?status=Pending&limit=1');
+  assert.equal(reversed.meta.total, 1);
+  assert.equal(reversed.data[0].student_id, busOnly.id);
+  assert.equal(Number(reversed.data[0].due_amount), 1500);
 });
 
 test('the optional reference migration still preserves the school-scoped index', async t => {
