@@ -476,6 +476,7 @@ router.post('/publish', requirePermission('diary.create'), asyncHandler(async (r
         schoolId: req.schoolId,
         teacherId: req.user.internal_id,
         diaryId,
+        inputLanguage: body.input_language,
         attachments,
         context: contextFromBody(body),
       }).catch((error) => {
@@ -686,6 +687,7 @@ router.post('/class-diary/publish', requirePermission('diary.create'), asyncHand
     sourceImageUrl: media[1],
     submissionId: body.submission_id,
     entries: Array.isArray(body.entries) ? body.entries : [],
+    inputLanguage: body.input_language === 'auto-kn' ? 'auto-kn' : 'auto',
     sendOriginal: Boolean(body.send_original),
     section: gate.section,
   });
@@ -706,7 +708,7 @@ router.post('/class-diary/publish', requirePermission('diary.create'), asyncHand
   }, 201);
 }));
 
-async function runBackgroundExtraction({ schoolId, teacherId, diaryId, attachments, context }) {
+async function runBackgroundExtraction({ schoolId, teacherId, diaryId, inputLanguage, attachments, context }) {
   const url = (attachments || []).find((item) => typeof item === 'string' && /^https?:\/\//i.test(item));
   if (!url) {
     await patchDiaryAiFields(schoolId, diaryId, { ocrStatus: 'skipped', aiStatus: 'skipped' });
@@ -758,6 +760,7 @@ async function runBackgroundExtraction({ schoolId, teacherId, diaryId, attachmen
   const content = composeDiaryContent(extraction, { hasPhoto: true });
   const title = composeDiaryTitle(extraction, { subject_name: context.subject_name, hasPhoto: true });
   await patchDiaryAiFields(schoolId, diaryId, {
+    inputLanguage,
     title,
     content,
     originalText: rawText,

@@ -18,8 +18,8 @@ router.post('/register', async (req, res, next) => {
         if (!user_id || !school_id) return res.status(401).json({ error: 'Unauthorized' });
         if (!fcm_token) return res.status(400).json({ error: 'Token required' });
 
-        // Validate language_code (only 'en' and 'te' supported)
-        const validLang = ['en', 'te'].includes(language_code) ? language_code : 'en';
+        // Validate language_code (English, Telugu or Kannada)
+        const validLang = ['en', 'te', 'kn'].includes(language_code) ? language_code : 'en';
 
         await withRetry(async () => {
             // Remove token from any other user to prevent cross-account notifications
@@ -183,7 +183,7 @@ router.post('/register-multi', async (req, res, next) => {
             return res.status(400).json({ error: 'accounts must be an array' });
         }
 
-        const validLang = ['en', 'te'].includes(language_code) ? language_code : 'en';
+        const validLang = ['en', 'te', 'kn'].includes(language_code) ? language_code : 'en';
         const plat = platform || 'unknown';
 
         const results = [];

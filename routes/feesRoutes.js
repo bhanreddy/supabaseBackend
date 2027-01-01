@@ -1,7 +1,7 @@
 import { calendarTimezone } from '../services/calendarTime.js';
 import { tuitionCollectionPredicate, transportCollectionPredicate } from '../services/feeLedgerRules.js';
 import express from 'express';
-import { getArrearsTransactions, getArrearsCollectionSummary, getArrearsReceiptItems } from '../services/arrearsCollectionService.js';
+import { getArrearsTransactions, getArrearsCollectionSummary, getArrearsReceiptItems, getStudentArrears } from '../services/arrearsCollectionService.js';
 import sql from '../db.js';
 import { requirePermission, requireAuth, requireAnyPermission } from '../middleware/auth.js';
 import { requireRole } from '../middleware/requireRole.js';
@@ -762,6 +762,8 @@ router.get('/students/:studentId', requirePermission('fees.view'), asyncHandler(
     ? await getStudentTransportDue(studentId, activeYearCode, req.schoolId)
     : null;
 
+  const arrears = await getStudentArrears(sql, req.schoolId, studentId);
+
   // Query student's active fines
   const { fines: fineRows, fine_due } = await listStudentFinesForLedger(req.schoolId, studentId);
   const fineBalance = Number(fine_due.balance_due || 0);
@@ -815,6 +817,7 @@ router.get('/students/:studentId', requirePermission('fees.view'), asyncHandler(
     },
     fees,
     transport_due: transportDue,
+    arrears,
     fines: fineRows,
   });
 }));

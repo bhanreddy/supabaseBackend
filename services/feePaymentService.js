@@ -6,6 +6,7 @@ import { getStudentTransportDue, resolveAcademicYearCode } from './transportFeeS
 import { emitSchoolEvent, AUTOMATION_EVENTS } from './automationEventService.js';
 import { assertTenantScope } from '../utils/tenantQuery.js';
 import { allocateFinePaymentsToReceipt, notifyFinePayment } from './fineService.js';
+import { getStudentArrears } from './arrearsCollectionService.js';
 
 const VALID_METHODS = ['cash', 'card', 'upi', 'bank_transfer', 'cheque', 'online'];
 
@@ -106,7 +107,7 @@ export async function postTermFeePayment(tx, {
   return { transaction, fee: updatedFee };
 }
 
-async function getStudentFeeDuesForReceipt(studentId, schoolId, academicYearCode = null) {
+async function getStudentFeeDuesForReceipt(studentId, schoolId) {
   const tuitionDues = await sql`
     SELECT
       sf.id as student_fee_id,
@@ -128,7 +129,7 @@ async function getStudentFeeDuesForReceipt(studentId, schoolId, academicYearCode
     ORDER BY ft.name, ay.code NULLS LAST
   `;
 
-  const yearCode = academicYearCode || await resolveAcademicYearCode(schoolId);
+  const yearCode = await resolveAcademicYearCode(schoolId);
   const transportDue = yearCode
     ? await getStudentTransportDue(studentId, yearCode, schoolId)
     : null;
@@ -228,11 +229,10 @@ export async function enrichFeeTransaction(transaction, schoolId) {
     return transaction;
   }
 
-  const fee_dues = await getStudentFeeDuesForReceipt(
-    enrichedTransaction.student_id,
-    schoolId,
-    enrichedTransaction.academic_year,
-  );
+  const [fee_dues, arrears] = await Promise.all([
+    getStudentFeeDuesForReceipt(enrichedTransaction.student_id, schoolId),
+    getStudentArrears(sql, schoolId, enrichedTransaction.student_id),
+  ]);
 
   (async () => {
     try {
@@ -264,7 +264,7 @@ export async function enrichFeeTransaction(transaction, schoolId) {
     }
   })();
 
-  return { ...enrichedTransaction, fee_dues };
+  return { ...enrichedTransaction, fee_dues, arrears };
 }
 
 /**

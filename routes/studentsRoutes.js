@@ -22,6 +22,7 @@ import {
   resolveStudentParamWithAccess,
 } from '../utils/studentPortal.js';
 import { normalizeOptionalString } from '../utils/normalizeOptionalString.js';
+import { getStudentArrears } from '../services/arrearsCollectionService.js';
 import { listStudentFinesForLedger } from '../services/fineService.js';
 import {
   getStudentHardDeletePreview,
@@ -2102,106 +2103,53 @@ router.get('/:id/fees', requireAuth, async (req, res) => {
     const pg = Math.max(parseInt(page, 10) || 1, 1);
     const offset = (pg - 1) * lim;
 
-    // Get fees
-    let fees;
-    if (academic_year_id) {
-      fees = usePaging
-        ? await sql`
-        SELECT 
-          sf.id, sf.amount_due, sf.amount_paid, sf.discount, sf.status,
-          sf.due_date, sf.period_month, sf.period_year,
-          fs.fee_type_id,
-          ft.name as fee_type, ft.name_te as fee_type_te, ft.code as fee_code,
-          ft.sort_order as fee_type_sort_order,
-          (SELECT COUNT(*)::int FROM fee_adjustments fa WHERE fa.student_fee_id = sf.id) as adjustment_count
-        FROM student_fees sf
-        JOIN fee_structures fs ON sf.fee_structure_id = fs.id
-        JOIN fee_types ft ON fs.fee_type_id = ft.id
-        WHERE sf.student_id = ${targetStudentId}
-          AND sf.school_id = ${req.schoolId}
-          AND sf.deleted_at IS NULL
-          AND fs.deleted_at IS NULL
-          AND fs.academic_year_id = ${academic_year_id}
-        ORDER BY ft.sort_order ASC, sf.due_date ASC NULLS LAST, ft.name ASC, sf.id ASC
-        LIMIT ${lim} OFFSET ${offset}
-      `
-        : await sql`
-        SELECT 
-          sf.id, sf.amount_due, sf.amount_paid, sf.discount, sf.status,
-          sf.due_date, sf.period_month, sf.period_year,
-          fs.fee_type_id,
-          ft.name as fee_type, ft.name_te as fee_type_te, ft.code as fee_code,
-          ft.sort_order as fee_type_sort_order,
-          (SELECT COUNT(*)::int FROM fee_adjustments fa WHERE fa.student_fee_id = sf.id) as adjustment_count
-        FROM student_fees sf
-        JOIN fee_structures fs ON sf.fee_structure_id = fs.id
-        JOIN fee_types ft ON fs.fee_type_id = ft.id
-        WHERE sf.student_id = ${targetStudentId}
-          AND sf.school_id = ${req.schoolId}
-          AND sf.deleted_at IS NULL
-          AND fs.deleted_at IS NULL
-          AND fs.academic_year_id = ${academic_year_id}
-        ORDER BY ft.sort_order ASC, sf.due_date ASC NULLS LAST, ft.name ASC, sf.id ASC
-      `;
-    } else {
-      fees = usePaging
-        ? await sql`
-        SELECT 
-          sf.id, sf.amount_due, sf.amount_paid, sf.discount, sf.status,
-          sf.due_date, fs.fee_type_id,
-          ft.name as fee_type, ft.name_te as fee_type_te, ft.code as fee_code,
-          ft.sort_order as fee_type_sort_order, ay.code as academic_year,
-          (SELECT COUNT(*)::int FROM fee_adjustments fa WHERE fa.student_fee_id = sf.id) as adjustment_count
-        FROM student_fees sf
-        JOIN fee_structures fs ON sf.fee_structure_id = fs.id
-        JOIN fee_types ft ON fs.fee_type_id = ft.id
-        JOIN academic_years ay ON fs.academic_year_id = ay.id
-        WHERE sf.student_id = ${targetStudentId}
-          AND sf.school_id = ${req.schoolId}
-          AND sf.deleted_at IS NULL
-          AND fs.deleted_at IS NULL
-        ORDER BY ft.sort_order ASC, sf.due_date ASC NULLS LAST, ft.name ASC, sf.id ASC
-        LIMIT ${lim} OFFSET ${offset}
-      `
-        : await sql`
-        SELECT 
-          sf.id, sf.amount_due, sf.amount_paid, sf.discount, sf.status,
-          sf.due_date, fs.fee_type_id,
-          ft.name as fee_type, ft.name_te as fee_type_te, ft.code as fee_code,
-          ft.sort_order as fee_type_sort_order, ay.code as academic_year,
-          (SELECT COUNT(*)::int FROM fee_adjustments fa WHERE fa.student_fee_id = sf.id) as adjustment_count
-        FROM student_fees sf
-        JOIN fee_structures fs ON sf.fee_structure_id = fs.id
-        JOIN fee_types ft ON fs.fee_type_id = ft.id
-        JOIN academic_years ay ON fs.academic_year_id = ay.id
-        WHERE sf.student_id = ${targetStudentId}
-          AND sf.school_id = ${req.schoolId}
-          AND sf.deleted_at IS NULL
-          AND fs.deleted_at IS NULL
-        ORDER BY ft.sort_order ASC, sf.due_date ASC NULLS LAST, ft.name ASC, sf.id ASC
-        LIMIT 20
-      `;
-    }
+    const arrears = await getStudentArrears(sql, req.schoolId, targetStudentId, { includePayments: true });
+    const arrearsYears = [...new Set(arrears.map(row => row.due_academic_year.split('-')[0]))];
+    // The arrears ledger owns unpaid balances carried over from these years.
+    // Keep settled tuition rows visible as historical payments.
+    const feeFilter = sql`
+      sf.student_id = ${targetStudentId}
+      AND sf.school_id = ${req.schoolId}
+      AND sf.deleted_at IS NULL
+      AND fs.deleted_at IS NULL
+      ${arrearsYears.length ? sql`AND NOT (
+        split_part(ay.code, '-', 1) = ANY(${arrearsYears}::text[])
+        AND sf.amount_due - sf.discount - sf.amount_paid > 0
+      )` : sql``}
+    `;
+    const yearFilter = academic_year_id ? sql`AND fs.academic_year_id = ${academic_year_id}` : sql``;
 
-    // Calculate summary — only active-mode fee structures
-    const [schoolRow] = await sql`SELECT COALESCE(fee_mode, 'per_class') as fee_mode FROM schools WHERE id = ${req.schoolId}`;
-    const feeMode = schoolRow?.fee_mode === 'per_section' ? 'per_section' : 'per_class';
-    const structureFilter = feeMode === 'per_section'
+    const fees = await sql`
+      SELECT
+        sf.id, sf.amount_due, sf.amount_paid, sf.discount, sf.status,
+        sf.due_date, sf.period_month, sf.period_year, fs.fee_type_id,
+        ft.name AS fee_type, ft.name_te AS fee_type_te, ft.code AS fee_code,
+        ft.sort_order AS fee_type_sort_order, ay.code AS academic_year,
+        (SELECT COUNT(*)::int FROM fee_adjustments fa WHERE fa.student_fee_id = sf.id) AS adjustment_count
+      FROM student_fees sf
+      JOIN fee_structures fs ON sf.fee_structure_id = fs.id
+      JOIN fee_types ft ON fs.fee_type_id = ft.id
+      JOIN academic_years ay ON fs.academic_year_id = ay.id
+      WHERE ${feeFilter} ${yearFilter}
+      ORDER BY ft.sort_order ASC, sf.due_date ASC NULLS LAST, ft.name ASC, sf.id ASC
+      ${usePaging ? sql`LIMIT ${lim} OFFSET ${offset}` : academic_year_id ? sql`` : sql`LIMIT 20`}
+    `;
+
+    // Calculate summary using the school's active fee structure mode.
+    const [schoolRow] = await sql`SELECT COALESCE(fee_mode, 'per_class') AS fee_mode FROM schools WHERE id = ${req.schoolId}`;
+    const structureFilter = schoolRow?.fee_mode === 'per_section'
       ? sql`AND fs.section_id IS NOT NULL`
       : sql`AND fs.section_id IS NULL`;
 
-    const summary = await sql`
-      SELECT 
-        COALESCE(SUM(sf.amount_due - sf.discount), 0) as total_due,
-        COALESCE(SUM(sf.amount_paid), 0) as total_paid,
-        COALESCE(SUM(sf.amount_due - sf.discount - sf.amount_paid), 0) as balance
+    const [summary] = await sql`
+      SELECT
+        COALESCE(SUM(sf.amount_due - sf.discount), 0) AS total_due,
+        COALESCE(SUM(sf.amount_paid), 0) AS total_paid,
+        COALESCE(SUM(sf.amount_due - sf.discount - sf.amount_paid), 0) AS balance
       FROM student_fees sf
       JOIN fee_structures fs ON sf.fee_structure_id = fs.id
-      WHERE sf.student_id = ${targetStudentId}
-        AND sf.school_id = ${req.schoolId}
-        AND sf.deleted_at IS NULL
-        AND fs.deleted_at IS NULL
-        ${structureFilter}
+      JOIN academic_years ay ON fs.academic_year_id = ay.id
+      WHERE ${feeFilter} ${structureFilter}
     `;
 
     const academicYearCode = academic_year_id
@@ -2214,46 +2162,37 @@ router.get('/:id/fees', requireAuth, async (req, res) => {
         `)[0]?.code
       : await resolveAcademicYearCode(req.schoolId);
 
-    const transportDue = academicYearCode
+    const transportDue = academicYearCode && !arrearsYears.includes(academicYearCode.split('-')[0])
       ? await getStudentTransportDue(targetStudentId, academicYearCode, req.schoolId)
       : null;
     const transportFee = transportDueToStudentFee(transportDue, targetStudentId);
     const { fines, fine_due } = await listStudentFinesForLedger(req.schoolId, targetStudentId);
+    const arrearsTotals = arrears.reduce((totals, due) => ({
+      due: totals.due + due.original_amount,
+      paid: totals.paid + due.paid_amount,
+      balance: totals.balance + due.balance,
+    }), { due: 0, paid: 0, balance: 0 });
+    const balance = Number(summary.balance) + Number(transportDue?.balance_due || 0)
+      + Number(fine_due.balance_due || 0) + arrearsTotals.balance;
     const combinedSummary = {
-      total_due: Number(summary[0]?.total_due || 0) + Number(transportFee?.amount_due || 0) + Number(fine_due.total_fines || 0),
-      total_paid: Number(summary[0]?.total_paid || 0) + Number(transportFee?.amount_paid || 0) + Number(fine_due.paid_amount || 0),
-      balance: Number(summary[0]?.balance || 0)
-        + Number(transportDue && !transportDue.fee_not_set ? transportDue.balance_due || 0 : 0)
-        + Number(fine_due.balance_due || 0),
+      total_due: Number(summary.total_due) + Number(transportFee?.amount_due || 0)
+        + Number(fine_due.total_fines || 0) + arrearsTotals.due,
+      total_paid: Number(summary.total_paid) + Number(transportFee?.amount_paid || 0)
+        + Number(fine_due.paid_amount || 0) + arrearsTotals.paid,
+      balance,
       fine_due,
-      total_balance: Number(summary[0]?.balance || 0)
-        + Number(transportDue && !transportDue.fee_not_set ? transportDue.balance_due || 0 : 0)
-        + Number(fine_due.balance_due || 0),
+      total_balance: balance,
     };
 
     if (usePaging) {
-      let countSql;
-      if (academic_year_id) {
-        countSql = sql`
-          SELECT count(*)::int as total
-          FROM student_fees sf
-          JOIN fee_structures fs ON sf.fee_structure_id = fs.id
-          WHERE sf.student_id = ${targetStudentId}
-            AND sf.school_id = ${req.schoolId}
-            AND sf.deleted_at IS NULL
-            AND fs.deleted_at IS NULL
-            AND fs.academic_year_id = ${academic_year_id}
-        `;
-      } else {
-        countSql = sql`
-          SELECT count(*)::int as total
-          FROM student_fees sf
-          WHERE sf.student_id = ${targetStudentId}
-            AND sf.school_id = ${req.schoolId}
-            AND sf.deleted_at IS NULL
-        `;
-      }
-      const [countResult] = await countSql;
+      const [countResult] = await sql`
+        SELECT count(*)::int AS total
+        FROM student_fees sf
+        JOIN fee_structures fs ON sf.fee_structure_id = fs.id
+        JOIN fee_types ft ON fs.fee_type_id = ft.id
+        JOIN academic_years ay ON fs.academic_year_id = ay.id
+        WHERE ${feeFilter} ${yearFilter}
+      `;
       const tuitionCount = Number(countResult.total || 0);
       const transportCount = transportFee ? 1 : 0;
       const totalCount = tuitionCount + transportCount;
@@ -2270,6 +2209,7 @@ router.get('/:id/fees', requireAuth, async (req, res) => {
         fees,
         transport_due: transportDue,
         fines,
+        arrears,
         meta: {
           total: totalCount,
           page: pg,
@@ -2287,6 +2227,7 @@ router.get('/:id/fees', requireAuth, async (req, res) => {
       fees,
       transport_due: transportDue,
       fines,
+      arrears,
     });
   } catch (error) {
 

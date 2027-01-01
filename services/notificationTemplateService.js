@@ -11,7 +11,7 @@ export const NotificationTemplateService = {
      * Renders a notification template.
      * @param {string} type - One of the template keys from NotificationEventConfig
      * @param {object} params - Dynamic parameters
-     * @param {string} [languageCode='en'] - Language code ('en' or 'te')
+     * @param {string} [languageCode='en'] - Language code ('en', 'te' or 'kn')
      * @returns {object} { title, body, deepLink, android: { channelId } }
      * @throws {Error} If type is invalid or params are missing
      */
@@ -28,10 +28,10 @@ export const NotificationTemplateService = {
             throw new Error(`Missing required parameters for ${type}: ${missingParams.join(', ')}`);
         }
 
-        // Select Telugu or English templates (fall back to English if Telugu missing)
-        const useTelugu = languageCode === 'te';
-        let title = (useTelugu && config.titleTemplate_te) ? config.titleTemplate_te : config.titleTemplate;
-        let body = (useTelugu && config.bodyTemplate_te) ? config.bodyTemplate_te : config.bodyTemplate;
+        // Keep original names and messages when the Kannada version is unavailable.
+        const suffix = languageCode === 'kn' ? '_kn' : languageCode === 'te' ? '_te' : '';
+        let title = config['titleTemplate' + suffix] || config.titleTemplate;
+        let body = config['bodyTemplate' + suffix] || config.bodyTemplate;
 
         // Auto fallback for _te parameters to their English counterparts
         const finalParams = { ...params };
@@ -46,7 +46,8 @@ export const NotificationTemplateService = {
 
         // Replace placeholders
         Object.keys(finalParams).forEach(key => {
-            const value = finalParams[key];
+            const value = languageCode === 'kn' && ['message', 'title', 'boardingStatus'].includes(key)
+                ? finalParams[key + '_kn'] || finalParams[key] : finalParams[key];
 
             // Fix 9: Escape dynamic RegExp keys
             const escapedKey = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

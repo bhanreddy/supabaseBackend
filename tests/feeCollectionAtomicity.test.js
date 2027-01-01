@@ -50,7 +50,7 @@ before(async () => {
     assert.ok(start >= 0 && end > start, name);
     await pg.exec(fineSchema.slice(start, end + 3));
   }
-  for (const name of ['20260731_school_scoped_receipt_numbers.sql', '20261206_receipt_number_width.sql']) {
+  for (const name of ['20260605_create_defaulter_dues.sql', '20260731_school_scoped_receipt_numbers.sql', '20261206_receipt_number_width.sql']) {
     await pg.exec(await readFile(new URL(`../migrations/${name}`, import.meta.url), 'utf8'));
   }
   await pg.exec(`
@@ -97,6 +97,8 @@ before(async () => {
   mock.module('../services/geminiTranslator.js', { namedExports: { translateFields: async value => value } });
   mock.module('../services/calendarService.js', { namedExports: { CalendarService: {} } });
   mock.module('../routes/feeRecoveryRoutes.js', { defaultExport: express.Router() });
+  mock.module('../routes/studentAttendanceCalendarRoutes.js', { defaultExport: express.Router() });
+  mock.module('../routes/studentAttendanceLegacyRoutes.js', { defaultExport: express.Router() });
 
   const app = express();
   app.use(express.json(), (req, res, next) => {
@@ -105,6 +107,14 @@ before(async () => {
     next();
   });
   app.use('/fees', (await import('../routes/feesRoutes.js')).default);
+  app.use('/students', (req, res, next) => {
+    if (req.get('X-Fixture-Parent')) {
+      req.user = { roles: ['parent'] };
+      req.activeContext = { role_codes: ['parent'], school_id: schoolId, student_id: req.get('X-Fixture-Parent') };
+    }
+    next();
+  });
+  app.use('/students', (await import('../routes/studentsRoutes.js')).default);
   app.use((error, req, res, next) => res.status(500).json({ error: error.message }));
   server = app.listen(0, '127.0.0.1');
   await new Promise(resolve => server.once('listening', resolve));
@@ -358,6 +368,75 @@ test('student fee summaries include the ledger transport balance before filterin
   assert.equal(reversed.meta.total, 1);
   assert.equal(reversed.data[0].student_id, busOnly.id);
   assert.equal(Number(reversed.data[0].due_amount), 1500);
+});
+
+test('the family ledger includes prior-year balances once and keeps cleared arrears payments visible', async () => {
+  const [student] = await sql`
+    WITH person AS (
+      INSERT INTO persons (school_id, first_name, display_name, gender_id)
+      VALUES (42, 'Family', 'Family test', 1) RETURNING id
+    )
+    INSERT INTO students (school_id, person_id, admission_no, admission_date, status_id)
+    SELECT 42, id, 'FAMILY', '2024-04-01', 1 FROM person RETURNING id
+  `;
+  const [currentFee] = await sql`SELECT fee_structure_id FROM student_fees WHERE id = ${singleFeeId}`;
+  const [olderFee] = await sql`
+    WITH year AS (
+      INSERT INTO academic_years (school_id, code, start_date, end_date)
+      VALUES (42, '2024-25', '2024-04-01', '2025-03-31') RETURNING id
+    )
+    INSERT INTO fee_structures (school_id, academic_year_id, class_id, fee_type_id, amount)
+    SELECT 42, year.id, fs.class_id, fs.fee_type_id, 10000
+    FROM year, fee_structures fs WHERE fs.id = ${currentFee.fee_structure_id} RETURNING id
+  `;
+  await sql`
+    INSERT INTO student_fees (school_id, student_id, fee_structure_id, amount_due, amount_paid, discount)
+    VALUES (42, ${student.id}, ${currentFee.fee_structure_id}, 24000, 5000, 7000),
+           (42, ${student.id}, ${olderFee.id}, 10000, 0, 0)
+  `;
+  const [arrears] = await sql`
+    INSERT INTO defaulter_dues (school_id, student_id, due_academic_year, original_amount, paid_amount, source)
+    VALUES (42, ${student.id}, '2024-2025', 10000, 5000, 'carried_forward') RETURNING id
+  `;
+  await sql`
+    INSERT INTO defaulter_payments (school_id, defaulter_due_id, amount, payment_method, transaction_ref, paid_at)
+    VALUES (42, ${arrears.id}, 2000, 'cash', 'family-arrears-1', '2026-12-29T09:00Z'),
+           (42, ${arrears.id}, 3000, 'upi', 'family-arrears-2', '2027-01-01T09:00Z')
+  `;
+
+  const headers = { 'X-Fixture-Parent': student.id };
+  const load = async () => {
+    const response = await fetch(`${origin}/students/me/fees?page=1&limit=1`, { headers });
+    const payload = await response.json();
+    assert.equal(response.status, 200, JSON.stringify(payload));
+    return payload.data;
+  };
+  const first = await load();
+  assert.equal(first.student_id, student.id);
+  assert.equal(first.summary.balance, 17000);
+  assert.equal(first.meta.total, 1);
+  assert.equal(first.arrears[0].original_amount, 10000);
+  assert.equal(first.arrears[0].paid_amount, 5000);
+  assert.equal(first.arrears[0].balance, 5000);
+  assert.deepEqual(first.arrears[0].payments.map(payment => [payment.amount, payment.payment_method, payment.paid_at.slice(0, 10)]), [
+    [3000, 'upi', '2027-01-01'], [2000, 'cash', '2026-12-29'],
+  ]);
+
+  const accountLedger = await fetch(`${origin}/fees/students/${student.id}`).then(response => response.json());
+  assert.equal(accountLedger.data.arrears[0].balance, 5000);
+  assert.equal(accountLedger.data.arrears[0].payments, undefined);
+  const unlinked = await fetch(`${origin}/students/${studentId}/fees`, { headers });
+  assert.equal(unlinked.status, 403);
+
+  await sql`
+    INSERT INTO defaulter_payments (school_id, defaulter_due_id, amount, payment_method, transaction_ref, paid_at)
+    VALUES (42, ${arrears.id}, 5000, 'upi', 'family-arrears-final', '2027-01-02T09:00Z')
+  `;
+  await sql`UPDATE defaulter_dues SET paid_amount = 10000 WHERE id = ${arrears.id}`;
+  const cleared = await load();
+  assert.equal(cleared.summary.balance, 12000);
+  assert.equal(cleared.arrears[0].balance, 0);
+  assert.equal(cleared.arrears[0].payments.length, 3);
 });
 
 test('the optional reference migration still preserves the school-scoped index', async t => {

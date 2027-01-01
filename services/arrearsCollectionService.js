@@ -1,3 +1,23 @@
+export async function getStudentArrears(sql, schoolId, studentId, { includePayments = false } = {}) {
+  return sql`
+    SELECT dd.id, dd.due_academic_year, dd.original_amount::float8, dd.paid_amount::float8,
+      dd.balance::float8
+      ${includePayments ? sql`, COALESCE((
+        SELECT json_agg(
+          json_build_object('id', dp.id, 'amount', dp.amount, 'payment_method', dp.payment_method, 'paid_at', dp.paid_at)
+          ORDER BY dp.paid_at DESC, dp.id DESC
+        )
+        FROM defaulter_payments dp
+        WHERE dp.school_id = dd.school_id AND dp.defaulter_due_id = dd.id
+      ), '[]'::json) AS payments` : sql``}
+    FROM defaulter_dues dd
+    WHERE dd.school_id = ${schoolId}
+      AND dd.student_id = ${studentId}
+      AND dd.deleted_at IS NULL
+    ORDER BY dd.due_academic_year DESC, dd.id
+  `;
+}
+
 // Arrears have their own ledger. Read it directly so historical recoveries are
 // visible without duplicating them into current-year student fee payments.
 function paymentFilter(sql, { schoolId, receivedBy, paymentMethod, date, fromDate, toDate, today, dateOnly }) {

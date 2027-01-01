@@ -42,7 +42,7 @@ mock.module('../services/staffDeviceService.js', { namedExports: { enforceStaffD
 // Isolate payment/business dependencies; use the actual fee routes and access
 // middleware so alternate collection URLs cannot accidentally escape the gate.
 for (const [path, names] of [
-  ['arrearsCollectionService', ['getArrearsTransactions', 'getArrearsCollectionSummary', 'getArrearsReceiptItems']],
+  ['arrearsCollectionService', ['getArrearsTransactions', 'getArrearsCollectionSummary', 'getArrearsReceiptItems', 'getStudentArrears']],
   ['notificationService', ['sendNotificationToUsers']],
   ['geminiTranslator', ['translateFields']],
   ['transportFeeService', ['getStudentTransportDue', 'resolveAcademicYearCode', 'studentTransportDueQuery', 'transportCollectionActiveFilter']],

@@ -21,7 +21,7 @@ import logger from '../utils/logger.js';
 
 const log = logger.child({ module: 'translator' });
 
-const LANG_NAMES = { en: 'English', te: 'Telugu' };
+const LANG_NAMES = { en: 'English', te: 'Telugu', kn: 'Kannada' };
 
 /**
  * Gemini models tried in order. Each entry is its own model with a SEPARATE
@@ -107,10 +107,11 @@ function isMostlyTelugu(text) {
 }
 /** True when `text` already appears to be in the target language's script. */
 function alreadyInTarget(text, to) {
+  if (to === 'kn') return /[\u0c80-\u0cff]/.test(text);
   if (to === 'te') return isMostlyTelugu(text);
   // to === 'en': treat as already-English only if it contains Latin letters
-  // and no Telugu at all.
-  return /[A-Za-z]/.test(text) && !TELUGU_RE.test(text);
+  // and no regional script.
+  return /[A-Za-z]/.test(text) && !TELUGU_RE.test(text) && !/[\u0c80-\u0cff]/.test(text);
 }
 
 // ── Gemini clients: one lazily-built model instance per configured id ──
@@ -541,6 +542,28 @@ function detectLanguage(...texts) {
   return isMostlyTelugu(sample) ? 'te' : 'en';
 }
 
+// Namma uses the existing secondary-language fields. Detect each field
+// separately because an English subject heading often precedes Kannada work.
+async function kannadaDiary(title, content) {
+  const original = { title, content };
+  const kn = {}, en = {};
+  for (const [key, text] of Object.entries(original)) {
+    if (!text) continue;
+    if (/[\u0c80-\u0cff]/.test(text)) kn[key] = text;
+    else en[key] = text;
+  }
+  const [english, kannada] = await Promise.all([
+    translateBatch(kn, 'kn', 'en'),
+    translateBatch(en, 'en', 'kn'),
+  ]);
+  return {
+    title: english.title || title,
+    content: english.content || content,
+    title_te: kn.title || kannada.title || null,
+    content_te: kn.content || kannada.content || null,
+  };
+}
+
 /**
  * Resolve diary title/content for storage in both English and Telugu columns.
  * Whichever language the teacher typed becomes canonical; the other column is
@@ -550,6 +573,7 @@ function detectLanguage(...texts) {
 export async function resolveDiaryTextFields({ title, content, input_language = 'auto' }) {
   const trimmedTitle = (title || '').trim();
   const trimmedContent = (content || '').trim();
+  if (input_language === 'auto-kn') return kannadaDiary(trimmedTitle, trimmedContent);
 
   const lang =
     input_language === 'te' || input_language === 'en'

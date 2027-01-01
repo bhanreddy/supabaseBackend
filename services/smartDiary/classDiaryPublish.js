@@ -107,6 +107,7 @@ export async function publishClassDiary({
   sourceImageUrl,
   submissionId,
   entries = [],
+  inputLanguage = 'auto',
   sendOriginal = false,
   section,
 }) {
@@ -138,6 +139,7 @@ export async function publishClassDiary({
       title: classDiaryNotificationCopy(section?.class_name, section?.section_name).title,
       content: 'Please view the original class diary photo.',
       attachments: sharedAttachments,
+      inputLanguage,
       entrySource: 'CLASS_DIARY_AI',
       originalText: null,
       processedText: 'Please view the original class diary photo.',
@@ -168,6 +170,7 @@ export async function publishClassDiary({
         content: trusted.content,
         homeworkDueDate: trusted.homework_due_date,
         attachments: sharedAttachments,
+        inputLanguage,
         entrySource: 'CLASS_DIARY_AI',
         originalText: item.originalText || null,
         processedText: trusted.content,
